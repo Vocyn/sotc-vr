@@ -13,3 +13,5 @@ port-path.txt
 docs/img/
 # research notes, not part of the mod
 OTHER-GAMES.md
+# release zips (uploaded to GitHub Releases)
+build/release/
