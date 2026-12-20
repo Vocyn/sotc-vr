@@ -1,0 +1,15 @@
+build/out/
+run/
+ref/
+*.exe
+*.iso
+*.o
+*.obj
+__pycache__/
+
+# each player's own port folder (install.cmd)
+port-path.txt
+# game captures (Sony's pictures)
+docs/img/
+# research notes, not part of the mod
+OTHER-GAMES.md
