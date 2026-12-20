@@ -1,12 +1,18 @@
 # Shadow of the Colossus VR
 
+> ### Your feedback and bug reports make this mod better
+> This is an early alpha, and every report helps. If something breaks, feels wrong or makes you sick, or if you
+> have an idea, please [open an issue](https://github.com/Vocyn/sotc-vr/issues/new/choose). Attach
+> `run\vr\last-game.log` from the mod's folder (it is written each time you play), and say what you were doing
+> and which headset you use. A short video of the problem helps a lot. Good experiences are worth hearing about too.
+
 A first-person, motion-controlled VR mod for the
 [Shadow of the Colossus PC port](https://github.com/GenissonEmilio/ShadowOfTheColossusPC). You see through
 Wander's eyes, and his arms follow your controllers: you draw the sword from behind your shoulder and swing it, pull
 the bow string back yourself, and climb a colossus with your own hands.
 
 > **Early alpha.** It has been played by one person, on a Meta Quest 3 through Virtual Desktop, at the first colossus.
-> Expect rough edges, and keep the flat game for anything you care about. Reports are welcome in Issues.
+> Expect rough edges, and keep the flat game for anything you care about.
 
 **No part of the game is in this repository.** The mod is source code only. `install.cmd` rebuilds the game on your
 own PC from what the port made from **your own disc**, the same way the port does. Never upload the built

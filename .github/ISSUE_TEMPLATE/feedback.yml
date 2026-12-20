@@ -1,0 +1,16 @@
+name: Feedback or idea
+description: How it feels, what you would change, what you would like next
+labels: [feedback]
+body:
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Your feedback
+      description: What felt good, what felt off, and what you would like to see.
+    validations:
+      required: true
+  - type: input
+    id: headset
+    attributes:
+      label: Headset and runtime
+      description: For example Quest 3 on Virtual Desktop.

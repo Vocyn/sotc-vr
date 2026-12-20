@@ -1,0 +1,33 @@
+name: Bug report
+description: Something broke, looked wrong or felt wrong in VR
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you were doing (on foot, climbing, on Agro, with the bow...), what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where in the game
+      description: Which colossus or place, if you know.
+  - type: input
+    id: headset
+    attributes:
+      label: Headset and runtime
+      description: For example Quest 3 on Virtual Desktop, Index on SteamVR.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mod version
+      description: The release you downloaded, for example v0.1.0-alpha.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Drag in run\vr\last-game.log from the mod's folder (it is rewritten each time you play, so copy it right after the problem). It lists folder paths, which can include your Windows user name. A short video helps too.
