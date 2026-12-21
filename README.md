@@ -16,6 +16,7 @@ the bow string back yourself, and climb a colossus with your own hands.
 Unzip it, double-click `install.cmd`, and it finds your port and builds the VR game, in about a minute. Nothing else
 to install. You need the port 1.2.38 with your own disc imported first (below). All versions are on the
 [releases page](https://github.com/Vocyn/sotc-vr/releases).
+Every button and combination is on the [controls page](docs/CONTROLS.md).
 
 > **Early alpha.** It has been played by one person, on a Meta Quest 3 through Virtual Desktop, at the first colossus.
 > Expect rough edges, and keep the flat game for anything you care about.
@@ -53,6 +54,9 @@ Your memory card, settings and logs stay in this mod's `run` folder. The install
 flat with the mod's changes, use `play.cmd`.
 
 ## Controls
+
+**[Full controls page](docs/CONTROLS.md)**: every button, gesture and combination, with the PS VR2 button names,
+and the VR menu row that switches each one off.
 
 | What you do | What happens |
 |---|---|
