@@ -287,3 +287,10 @@ from his body on average while he was swung, 1.80 m at worst). Asked which way, 
   wrong dragged folder refused with nothing written, second run reuses the saved folder, the built exe ran a headless
   start to the stop frame with exit 0. The folder window itself and the shortcut on a real desktop were not clicked
   through (the shortcut code was run into a scratch folder).
+- v0.1.2-alpha: the search walks folders itself, three deep, and goes into folder links (Get-ChildItem -Recurse
+  skipped them, so a port behind a link was not found). Tried from the published zip with every file marked as
+  downloaded from the internet (Zone.Identifier ZoneId=3), Python and WindowsApps taken off PATH: a 1.2.40 copy and a
+  1.2.38 copy with no disc imported were refused with their reasons, two good ports gave the numbered choice, the
+  build ran with the port's Python (13 s), and the game started headless with neither `python` nor `py` on PATH.
+  Not tried: the folder window, the "yes" to the desktop shortcut, and whether Windows shows a "protected your PC"
+  box when `install.cmd` is double-clicked from a browser download.

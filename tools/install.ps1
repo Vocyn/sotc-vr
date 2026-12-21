@@ -47,11 +47,16 @@ function Find-Ports {
     $found = @()
     foreach ($root in ($roots | Where-Object { $_ } | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $root)) { continue }
-        $hits = Get-ChildItem -LiteralPath $root -Filter $Exe -File -Recurse -Depth 3 -ErrorAction SilentlyContinue
-        foreach ($hit in $hits) {
-            $dir = $hit.DirectoryName
-            if ($dir.StartsWith($Mod, [StringComparison]::OrdinalIgnoreCase)) { continue }   # the mod's own copy of the port's code
-            $found += $dir
+        # A walk three folders deep that also goes into folder links (Get-ChildItem -Recurse skips them).
+        $level = @($root)
+        for ($depth = 0; $depth -le 3 -and $level.Count; $depth++) {
+            $next = @()
+            foreach ($dir in $level) {
+                if ($dir.StartsWith($Mod, [StringComparison]::OrdinalIgnoreCase)) { continue }   # the mod's own folder
+                if ([IO.File]::Exists((Join-Path $dir $Exe))) { $found += $dir; continue }
+                if ($depth -lt 3) { try { $next += [IO.Directory]::GetDirectories($dir) } catch {} }
+            }
+            $level = $next
         }
     }
     return @($found | Select-Object -Unique)
