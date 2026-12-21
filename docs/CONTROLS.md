@@ -70,9 +70,9 @@ own mapping, not yet tried on a PS VR2). Other controllers follow their own Stea
 | **B** while a colossus shakes or swings you | Waits up to 5 seconds for the shaking to end, then jumps. *Row: B pressed while a colossus shakes or swings you* |
 | Sword out, **right trigger** held, raise your hand and bring it down | Stab |
 
-**Standing on a colossus (its head or back):** the grip only takes hold above your chest, so reaching down to the
-fur at your feet does not grab it yet. Hold **A** instead: he crouches and holds on to the fur under him. A fix for
-grabbing at your feet is being worked on.
+**Standing on a colossus (its head or back):** a grip only takes hold above your chest or with the arm stretched out,
+so reaching down to the fur at your feet does not grab it. **A** sends the game's own grab button, which should make
+him crouch and hold on to the fur under him (not yet tried in a headset).
 
 ## On Agro
 
@@ -81,7 +81,6 @@ grabbing at your feet is being worked on.
 | **B** near Agro | Get on. **B** on him gets off |
 | Left stick | Steer |
 | **A** or **Y** | Spur him on (faster). *Row: On Agro: A spurs him* (off: A holds on instead) |
-| Left trigger | The game's action button |
 
 ## Saving at a shrine
 
