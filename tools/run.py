@@ -32,7 +32,7 @@ def find_port():
         return Path(env)
     cfg = ROOT / "port-path.txt"
     if cfg.exists():
-        line = cfg.read_text(encoding="utf-8").strip().strip('"')
+        line = cfg.read_text(encoding="utf-8-sig").strip().strip('"')
         if line:
             return Path(line)
     return Path("port-folder-not-set")

@@ -266,3 +266,24 @@ from his body on average while he was swung, 1.80 m at worst). Asked which way, 
   `tools/checks/sumr.py`; game captures (`docs/img`) and `OTHER-GAMES.md` are left out of git.
 - A clean export of the staged files built in 11 s against the port and ran the arena state with no crash (run
   `clean-1`); `install.cmd` built with a saved folder and refused a wrong one.
+
+## Easy download (2026-12-20, release v0.1.1-alpha)
+
+- The README opens with a download link that always points at the newest release:
+  `releases/latest/download/sotc-vr.zip`. The zip's folder is `sotc-vr`, the same each version, so a new version
+  unzips over the old one and keeps `run` (memory card, settings).
+- `install.cmd` now runs `tools/install.ps1`: it looks for the port in Downloads, Desktop, Documents, beside the
+  mod's folder and in `<drive>:\Games` (three folders deep at most), keeps only a port 1.2.38 that has built the
+  game from the USA disc (it says why any other copy it found can't be used), asks which one if there are several,
+  and opens a folder window if there is none. A folder dragged onto `install.cmd` is used as given. It then builds
+  with the port's own Python (`compiler\toolchain\bin\python.exe`, 3.14), so players no longer install Python, and
+  offers a desktop shortcut to `play-vr.cmd`.
+- `play.cmd` and `play-vr.cmd` go through `tools/python.cmd`: the port's Python, else `python`, else `py`. It reads
+  `port-path.txt` in code page 65001 (UTF-8) and puts the console's code page back.
+- `build.py` rebases the port's link list (`link.rsp`, written with the folder the port had when it built the game)
+  onto where the port is now: a port moved or renamed after the disc import no longer stops the build.
+- Tried from a copy in `mod test (1) & é` with the port reached through a folder link named `Pört & (x) é`: found
+  by itself (13 s build), typed folder (build OK after the rebase fix; before it the build stopped), wrong folder and
+  wrong dragged folder refused with nothing written, second run reuses the saved folder, the built exe ran a headless
+  start to the stop frame with exit 0. The folder window itself and the shortcut on a real desktop were not clicked
+  through (the shortcut code was run into a scratch folder).

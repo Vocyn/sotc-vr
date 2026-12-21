@@ -11,6 +11,12 @@ A first-person, motion-controlled VR mod for the
 Wander's eyes, and his arms follow your controllers: you draw the sword from behind your shoulder and swing it, pull
 the bow string back yourself, and climb a colossus with your own hands.
 
+## [⬇ Download the mod (sotc-vr.zip)](https://github.com/Vocyn/sotc-vr/releases/latest/download/sotc-vr.zip)
+
+Unzip it, double-click `install.cmd`, and it finds your port and builds the VR game, in about a minute. Nothing else
+to install. You need the port 1.2.38 with your own disc imported first (below). All versions are on the
+[releases page](https://github.com/Vocyn/sotc-vr/releases).
+
 > **Early alpha.** It has been played by one person, on a Meta Quest 3 through Virtual Desktop, at the first colossus.
 > Expect rough edges, and keep the flat game for anything you care about.
 
@@ -25,7 +31,6 @@ own PC from what the port made from **your own disc**, the same way the port doe
 - **The port, version 1.2.38 exactly.** Newer versions of the port are not supported yet. Download
   `ShadowOfTheColossusPC-1.2.38-windows-x86_64.zip` from the port's
   [1.2.38 release](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/releases/tag/v1.2.38).
-- **Python 3** from [python.org](https://www.python.org/downloads/). Tick "Add python.exe to PATH" while installing.
 - **A PC VR headset with an OpenXR runtime**: SteamVR, Virtual Desktop or Meta Quest Link. Only a Quest 3 on Virtual
   Desktop at 72 Hz has been tried.
 
@@ -33,10 +38,16 @@ own PC from what the port made from **your own disc**, the same way the port doe
 
 1. Unzip the port 1.2.38 and open `ShadowOfTheColossusPC.exe`. Import your disc and let the port finish building
    the game. Play it once flat to check that it works.
-2. Download this mod (green **Code** button, **Download ZIP**) and unzip it anywhere.
-3. Double-click `install.cmd`. Paste the port's folder when it asks (the folder that holds
-   `ShadowOfTheColossusPC.exe`). It builds the VR game into `build\out\vr` in about a minute.
-4. Start your headset's OpenXR runtime, then double-click `play-vr.cmd`.
+2. [Download the mod](https://github.com/Vocyn/sotc-vr/releases/latest/download/sotc-vr.zip) and unzip it anywhere.
+3. Double-click `install.cmd`. It looks for the port in your Downloads, Desktop and Documents, beside the mod's
+   folder and in `Games` folders. If it can't find it, a window opens to pick the port's folder (the one that holds
+   `ShadowOfTheColossusPC.exe`). It builds the VR game into `build\out\vr` in about a minute, with the port's own
+   tools, and offers a desktop shortcut.
+4. Start your headset's OpenXR runtime, then double-click the **Shadow of the Colossus VR** shortcut (or
+   `play-vr.cmd`).
+
+To update, unzip a new version over the old folder: your memory card and settings in `run` are kept. Run
+`install.cmd` again afterwards.
 
 Your memory card, settings and logs stay in this mod's `run` folder. The installed port is never written to. To play
 flat with the mod's changes, use `play.cmd`.
@@ -77,6 +88,9 @@ What was tried, measured and changed is written up milestone by milestone in [do
 [PLAN.md](PLAN.md). The latest development notes are in [docs/STATUS.md](docs/STATUS.md).
 
 ## For developers
+
+The port's folder comes from `port-path.txt` (written by `install.cmd`) or the `SOTC_PORT` variable. Any Python 3.8 or
+newer works; `tools\python.cmd` runs the port's own (`compiler\toolchain\bin\python.exe`), as the play scripts do.
 
 ```
 python build/build.py                        # the VR exe into build/out/vr (checks the port is 1.2.38)

@@ -36,4 +36,4 @@ rem   play-vr.cmd --set SOTC_VR_CAM_FOLLOW=0    the game's own camera left alone
 rem   play-vr.cmd --set SOTC_VR_HEAD_LEASH=0.5     how far (metres) your head may lean from his body before the view is brought back onto it
 rem   play-vr.cmd --set SOTC_VR_HEAD_LOCK=1        no leaning: the view never leaves his head (0: it is never brought back)
 rem docs\MILESTONE-5-FIXES.md lists what changed after the first headset session and every new setting.
-python "%~dp0tools\run.py" vr %*
+call "%~dp0tools\python.cmd" "%~dp0tools\run.py" vr %*

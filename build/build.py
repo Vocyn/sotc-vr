@@ -40,7 +40,7 @@ def find_port():
         return Path(env)
     cfg = ROOT / "port-path.txt"
     if cfg.exists():
-        line = cfg.read_text(encoding="utf-8").strip().strip('"')
+        line = cfg.read_text(encoding="utf-8-sig").strip().strip('"')
         if line:
             return Path(line)
     return Path("port-folder-not-set")
@@ -367,7 +367,20 @@ def main():
         return 0 if matched else 1
 
     stock = [line.strip() for line in (STAGE / "link.rsp").read_text(encoding="utf-8").splitlines() if line.strip()]
-    as_item = lambda line: Path(line.strip('"')) if line.startswith('"') else line
+    # The port wrote its link list with the folder it was in when it built the game. If the port has been moved or
+    # renamed since (or is reached by another path), those paths are rebased onto where the port is now.
+    recorded = next((line.strip('"').split("/compiler/lib/")[0] for line in stock
+                     if line.startswith('"') and "/compiler/lib/libsotc-windows-base.a" in line), None)
+    here = PORT.absolute().as_posix()
+
+    def as_item(line):
+        if not line.startswith('"'):
+            return line
+        path = line.strip('"')
+        if recorded and path.lower().startswith(recorded.lower() + "/"):
+            path = here + path[len(recorded):]
+        return Path(path)
+
     stock_items = [as_item(line) for line in stock]
     mod_objects = [obj for (kind, _), (obj, _fresh) in zip(jobs, built) if kind == "mod"]
     rebuilt = {obj.name: obj for (kind, _), (obj, _fresh) in zip(jobs, built) if kind not in ("mod", "check")}
