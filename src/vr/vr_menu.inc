@@ -112,6 +112,10 @@ void menuBuild()
     num("Dark rim while moving", "vignette", &s.vignette, 0.0f, 1.0f, 0.1f, "", "off");
     num("Swing speed for an attack", "swing_speed", &s.swingSpeed, 1.5f, 6.0f, 0.25f, " m/s");
     num("Sword tilt", "weapon_tilt", &s.weaponTiltDeg, -45.0f, 45.0f, 5.0f, " deg");
+    num("Controller angle (PS VR2 and others: until the sword sits straight in his fist)", "grip_pitch", &s.gripPitchDeg, -90.0f, 90.0f, 5.0f, " deg");
+    flag("X and Y together: Start (tap) and this menu (hold 1 s)", "xy_menu", &s.xyMenu);
+    flag("On Agro: A spurs him (PS VR2: Cross; off: A holds on)", "ride_a_spur", &s.rideASpur);
+    flag("Saving at a shrine: buttons and stick as in a menu (A yes, stick moves the cursor)", "dialog_pad", &s.dialogPad);
     flag("Bow: right trigger takes the string anywhere", "bow_trigger", &s.bowTrigger);
     flag("Left trigger is the action button (save, pray)", "action_trigger", &s.actionTrigger);
     flag("Weapon holsters on the body", "holsters", &s.holsters);

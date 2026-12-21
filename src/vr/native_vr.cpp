@@ -20,6 +20,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "xr_loader.h"
+#include "vr_face_buttons.h"
 
 #include <algorithm>
 #include <atomic>
@@ -313,6 +314,10 @@ namespace native_vr
             v.holsterSize = std::clamp(envF("SOTC_VR_HOLSTER_SIZE", v.holsterSize), 0.3f, 3.0f);
             v.wristBack = std::clamp(envF("SOTC_VR_WRIST_BACK", v.wristBack), -0.2f, 0.3f);
             v.handPitchDeg = std::clamp(envF("SOTC_VR_HAND_PITCH", v.handPitchDeg), -180.0f, 180.0f);
+            v.gripPitchDeg = std::clamp(envF("SOTC_VR_GRIP_PITCH", v.gripPitchDeg), -90.0f, 90.0f);
+            v.xyMenu = envB("SOTC_VR_XY_MENU", true);
+            v.rideASpur = envB("SOTC_VR_RIDE_A_SPUR", true);
+            v.dialogPad = envB("SOTC_VR_DIALOG_PAD", true);
             v.fakeHands = env("SOTC_VR_FAKE_HANDS") != nullptr;
             v.startDelayMs = std::clamp(std::atoi(env("SOTC_VR_START_DELAY_MS") ? env("SOTC_VR_START_DELAY_MS") : "0"), 0, 5000);
             return v;
@@ -401,6 +406,7 @@ namespace native_vr
         std::atomic<float> g_headYaw{0.0f};
         // first person: the game thread's word to the pad, the pad's to the game thread
         std::atomic<bool> g_fpActive{false}, g_viewToggle{false};
+        std::atomic<bool> g_gameDialog{false}; // the game's memory card save script runs (a shrine's save questions): the pad is the game's
         std::atomic<float> g_fpBasis{0.0f}, g_turnStick{0.0f}, g_recentreYaw{0.0f}, g_stickX{0.0f}, g_stickF{0.0f};
         std::atomic<unsigned> g_recentres{0};
         std::atomic<bool> g_stickOn{false};
@@ -512,6 +518,8 @@ namespace native_vr
     void muteStick(bool on) { g_muteAt.store(on ? nowS() : -1.0, std::memory_order_relaxed); }
     void pressButtons(uint32_t mask, double seconds)
     {
+        if (g_gameDialog.load(std::memory_order_relaxed))
+            return; // (no gesture answers the game's save questions)
         g_virtualButtons.store(mask, std::memory_order_relaxed);
         g_virtualUntil.store(nowS() + seconds, std::memory_order_relaxed);
     }
@@ -527,7 +535,13 @@ namespace native_vr
     void setFirstPerson(bool active, float basis)
     {
         g_fpBasis.store(basis, std::memory_order_relaxed);
-        g_fpActive.store(active, std::memory_order_relaxed);
+        g_fpActive.store(active && !g_gameDialog.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+    void setGameDialog(bool on)
+    {
+        g_gameDialog.store(on, std::memory_order_relaxed);
+        if (on)
+            g_fpActive.store(false, std::memory_order_relaxed);
     }
     namespace
     {
@@ -1563,7 +1577,7 @@ namespace native_vr
         {
             uint32_t b = 0;
             float axes[4] = {};
-            bool menu = false, padA = false, padB = false;
+            bool menu = false, padA = false, padB = false, xyMenu = false;
             if (g_act.attached)
             {
                 XrActiveActionSet as{g_act.set, XR_NULL_PATH};
@@ -1598,11 +1612,24 @@ namespace native_vr
                 {
                     // In play (first person): A the grab and crouch, B the jump (and on and off the horse), X the
                     // attack, Y the call and the spur. In a menu, a cutscene or the third-person view: A yes, B back.
-                    const bool fresh = settings().buttonsNew, play = fresh && g_fpActive.load(std::memory_order_relaxed);
-                    if (boolean(g_act.a, -1)) b |= play ? kR1 : kCross;
-                    if (boolean(g_act.b, -1)) b |= !fresh ? kCircle : kTriangle;
-                    if (boolean(g_act.x, -1)) b |= kSquare;
-                    if (boolean(g_act.y, -1)) b |= !fresh ? kTriangle : play ? kCross : kCircle;
+                    // RIDE_A_SPUR: on Agro, A spurs him (the game's Cross, as Y does) instead of holding on (R1).
+                    // XY_MENU: X and Y pressed together are a second Menu button (a tap is Start, held 1 s the VR
+                    // menu), for controllers whose Menu doesn't reach the game: on PS VR2 through SteamVR the Touch
+                    // Menu becomes the right Options button as a click that is only sent once it is let go, so a hold
+                    // is never seen. While the two are together, and until both are let go, neither reaches the game.
+                    // (the step itself: vr_face_buttons.h)
+                    const Settings &st = settings();
+                    vr_face::In in;
+                    in.a = boolean(g_act.a, -1), in.b = boolean(g_act.b, -1), in.x = boolean(g_act.x, -1), in.y = boolean(g_act.y, -1);
+                    in.fresh = st.buttonsNew, in.play = g_fpActive.load(std::memory_order_relaxed);
+                    in.onAgro = st.rideASpur && g_stickYawOn.load(std::memory_order_relaxed);
+                    in.xyMenu = st.xyMenu;
+                    static bool xyLatched = false;
+                    const vr_face::Out o = vr_face::step(in, xyLatched);
+                    if (o.xyStarted)
+                        std::fprintf(stderr, "[vr-pad] X and Y together: the second Menu button\n");
+                    xyMenu = o.menu;
+                    b |= (o.r1 ? kR1 : 0u) | (o.cross ? kCross : 0u) | (o.circle ? kCircle : 0u) | (o.square ? kSquare : 0u) | (o.triangle ? kTriangle : 0u);
                 }
                 // A stick pushed in is the D-pad's left or right (the game's weapon change), sent for 0.12 s once it is
                 // let go; both held in for 0.6 s change the view instead (first person <-> third person).
@@ -1647,7 +1674,7 @@ namespace native_vr
                     if (now < until[0]) b |= kLeft;
                     if (now < until[1]) b |= kRight;
                 }
-                menu = boolean(g_act.menu, -1);
+                menu = boolean(g_act.menu, -1) || xyMenu;
                 padA = boolean(g_act.a, -1), padB = boolean(g_act.b, -1);
                 g_pl.grip[0] = scalar(g_act.grip, 0), g_pl.grip[1] = scalar(g_act.grip, 1);
                 holsterStep(g_headNow, g_handsNow, g_pl.grip, now); // (a squeeze at a holster is not the game's grab)
@@ -1681,6 +1708,14 @@ namespace native_vr
                 vec(0, lx, ly);
                 vec(1, rx, ry);
                 axes[0] = lx, axes[1] = -ly, axes[2] = rx, axes[3] = -ry; // OpenXR's y up -> the pad's y down
+                // (the game's save questions: the left stick pushed well over is the D-pad too, in case they read only it)
+                if (g_gameDialog.load(std::memory_order_relaxed))
+                {
+                    if (ly > 0.6f) b |= kUp;
+                    if (ly < -0.6f) b |= kDown;
+                    if (lx < -0.6f) b |= kLeft;
+                    if (lx > 0.6f) b |= kRight;
+                }
                 if (!g_act.profilesLogged && now - g_act.attachedAt > 2.0)
                 {
                     g_act.profilesLogged = true;
@@ -2517,6 +2552,20 @@ namespace native_vr
             }
             else if ((s.forceRender || x.fake) && s.fakeHands)
                 fakeHands(now - x.t0, hands, scripted);
+            // GRIP_PITCH (the menu's Controller angle): each pose turned about the controller's own side axis (+x),
+            // + tipping its top forward. The play space differs from the runtime's by a turn about the vertical alone
+            // (toPlay), so a turn in the controller's own frame is a multiplication on the right here too.
+            if (s.gripPitchDeg != 0.0f)
+            {
+                const float half = -s.gripPitchDeg * static_cast<float>(kPi / 360.0), r[4] = {std::sin(half), 0.0f, 0.0f, std::cos(half)};
+                for (int h = 0; h < 2; ++h)
+                    if (hands[h].valid)
+                    {
+                        float q[4];
+                        quatMul(hands[h].quat, r, q);
+                        std::memcpy(hands[h].quat, q, sizeof(q));
+                    }
+            }
             for (int h = 0; h < 2; ++h)
             {
                 g_handsNow[h] = hands[h];
@@ -2884,8 +2933,10 @@ namespace native_vr
         for (int i = 0; i < 4; ++i)
             axes[i] = g_padAxes[i];
         // (buttons the mod itself presses: a holster's weapon change)
-        // (none of them while the VR menu is open: a swing or a squeeze made over the menu is not the game's)
-        const uint32_t pressed = menuIsOpen() ? 0u
+        // (none of them while the VR menu is open: a swing or a squeeze made over the menu is not the game's; nor while
+        // the game asks its save questions: a held string or sword would answer them)
+        const bool own = menuIsOpen() || g_gameDialog.load(std::memory_order_relaxed);
+        const uint32_t pressed = own ? 0u
                                               : (nowS() < g_virtualUntil.load(std::memory_order_relaxed) ? g_virtualButtons.load(std::memory_order_relaxed) : 0u) |
                                                     g_heldButtons.load(std::memory_order_relaxed);
         buttons |= pressed;
@@ -2894,7 +2945,7 @@ namespace native_vr
         if (stick)
             axes[0] = g_stickX.load(std::memory_order_relaxed), axes[1] = -g_stickF.load(std::memory_order_relaxed);
         // (a pull of the hands while he hangs, on top of the player's own stick)
-        const float cx = menuIsOpen() ? 0.0f : g_climbX.load(std::memory_order_relaxed), cf = menuIsOpen() ? 0.0f : g_climbF.load(std::memory_order_relaxed);
+        const float cx = own ? 0.0f : g_climbX.load(std::memory_order_relaxed), cf = own ? 0.0f : g_climbF.load(std::memory_order_relaxed);
         const bool climb = cx != 0.0f || cf != 0.0f;
         g_ownX.store(axes[0], std::memory_order_relaxed), g_ownF.store(-axes[1], std::memory_order_relaxed);
         if (climb)

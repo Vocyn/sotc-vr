@@ -294,3 +294,55 @@ from his body on average while he was swung, 1.80 m at worst). Asked which way, 
   build ran with the port's Python (13 s), and the game started headless with neither `python` nor `py` on PATH.
   Not tried: the folder window, the "yes" to the desktop shortcut, and whether Windows shows a "protected your PC"
   box when `install.cmd` is double-clicked from a browser download.
+
+## First player report from another headset: PS VR2 (2026-12-20)
+
+A player on PS VR2 (through SteamVR) sent a short video and four points: Start / the menu button does nothing,
+smooth turning wanted, Wander's hand glitchy and not holding the sword properly, and spurring Agro wanted on the
+right controller's X (PS VR2's Cross) rather than the left.
+
+- **The menu button.** The mod suggests bindings for the Touch profile only. SteamVR's PS VR2 remapping
+  (`drivers/vrlink/resources/input/playstation_vr2_sense_controller_remapping.json`, read on this PC: the PS VR2
+  app's own driver is not installed here, so the player's copy is assumed to match) sends the Touch's left Menu to
+  the **right Options** button as a `complex_button` `single` click: a pulse once the button is let go, so the
+  1 s hold for the VR menu is never seen. Touch A, B, X, Y become Cross, Circle, Square, Triangle.
+  New: XY_MENU (default on, menu row): X and Y together are a second Menu button (tap Start, hold 1 s the VR menu);
+  from the moment both are down until both are let go, neither reaches the game. The face-button step moved to
+  `src/vr/vr_face_buttons.h`, checked by `tools/checks/face_buttons_test.cpp` (13 cases, all pass).
+- **Smooth turning** was already there (menu row Turning, `SOTC_VR_TURN=smooth`); the player could not reach the
+  menu.
+- **The sword hand.** The same raised hand (`FAKE_HANDS=0.30,-0.05,-0.35`, sword out) headless shows the sword
+  straight in the fist, so the mod's own hand and sword are right with a Touch-like grip pose. The video's crooked
+  sword and the hand folded into the forearm are most likely PS VR2's grip pose under SteamVR at another angle
+  [guess: no PS VR2 here]. New: GRIP_PITCH (menu row Controller angle, -90..90, default 0) turns each controller's
+  pose about its own side axis before anything reads it. Headless at +40 and -40 the hand and the sword turn as one
+  (+ tips the top forward). The right value for PS VR2 is unknown until a player tries it.
+- **Spur on the right.** RIDE_A_SPUR (default on, menu row): on Agro, A (PS VR2 Cross) sends Cross, the spur, instead
+  of R1 (hold on). Y still spurs. Riding is the flag the riding view already sets for the stick (`setStickYaw`).
+- The regression's menu walk goes 3 rows further to quick save (row 44).
+- Not seen in a headset: all of it. The player's `run\vr\last-game.log` would show the runtime, the active
+  interaction profile, and from this build a `[vr-pad] X and Y together` line.
+- **Saving at a shrine** (second report from the same player, with a video: the memory card questions, "slot 1 is
+  unformatted, format?", and the cursor would not move). Not PS VR2's alone: the questions are drawn over play, the
+  game camera still runs, so the pad stayed the first-person one (A sent R1, not Cross; the left stick was turned by
+  the head's way; nothing sent the D-pad). New: DIALOG_PAD (default on, menu row "Saving at a shrine"): while the
+  game's memory card save script runs, the pad is the game's own as in its pause menu (A Cross, the stick as held),
+  the left stick pushed well over is the D-pad too, and nothing the mod presses or holds (gestures, a held string or
+  sword, a climb's pull) reaches the game. The signal: the game's "controller alert off" count at 0x014664E8, which
+  the save script raises as it begins and lowers as it ends (the blocking start's word at 0x01466780 is read too).
+  [proven headless] SOTC_VR_TEST_MCSAVE=<vblank> starts the game's own save as a shrine's script does (its NoBlock
+  start): "Would you like to save? Yes / No" comes up and stays; the count is 0 in play, 1 from the start, 0 again
+  once the box closed; a D-pad Down moved the game's cursor to No and Cross closed it (route presses, run mcfix).
+  Not tried: the stick and A through a real controller (the fake headset does not read the controllers), and the
+  format question (the test card already formatted by then). The count is also above 0 while the game checks the
+  card at boot, before play. Every new player starts with an empty memory card in the mod's `run` folder, so the
+  format question will be the first thing they meet: answer yes.
+- **Bow: "the arrow isn't connected to the bow and when it's pulled back his arm is inverted"** (the same player,
+  video; the user saw it too on a Quest). [proven, headless log and pictures] At full draw the string forearm stood
+  upright (its direction 0.9 up) with the hand bent 90 to 141 deg forward at the wrist: the arm solver's elbow hint
+  was always down, and the string hand kept the controller's own turn (the arrow-on-the-wrist branch never ran: the
+  game's arrow is not measured while it draws). Now, while drawn (BOW_POSE): the string elbow's hint is back along
+  the hands' line and a little out, and the string hand is in line with the line as the bow hand is. Measured
+  (SOTC_VR_TEST_BOWARM=1): 15 to 49 deg at the wrist, the forearm along the line; in the eyes' pictures the arrow
+  runs from the string hand to the bow's grip (before: beside the bow). Bow check unchanged (7 strings, every arrow
+  along the hands' line). SOTC_VR_TEST_STRING_OLD=1 brings the old hand back. Not played in a headset.

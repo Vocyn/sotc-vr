@@ -1229,9 +1229,21 @@ namespace
         V3 aim;
         if (s.bowPose && bowLine(aim))
         {
-            if (h == 0)
+            static const bool stringOld = std::getenv("SOTC_VR_TEST_STRING_OLD") != nullptr;
+            // (the string hand too, since v0.1.3: in line with its forearm, which runs back along the line; x as near
+            // the controller's handle as it can. Before, it kept the controller's own turn unless the game had just hung
+            // an arrow on it, which it never measured while drawing. SOTC_VR_TEST_STRING_OLD=1: so again)
+            if (h == 0 || !stringOld)
             {
                 const V3 z = aim * -1.0, x = unit(k.handle - z * dot(k.handle, z));
+                static const bool rollLog = std::getenv("SOTC_VR_TEST_BOWARM") != nullptr;
+                if (rollLog && g_body.frames % 30u == 0u)
+                {
+                    // (the palm's side against the bare hand's: above 0, the hand is not turned over)
+                    const V3 zb = k.fingers * -1.0, yb = unit(k.palm * -1.0 - zb * dot(k.palm * -1.0, zb));
+                    std::fprintf(stderr, "[vr-bowarm] game frame %llu: %s hand's y against the bare hand's %.2f, x against the bare hand's %.2f\n",
+                                 static_cast<unsigned long long>(g_body.frames), h ? "right" : "left", dot(cross(z, x), yb), dot(x, cross(yb, zb)));
+                }
                 if (length(x) > 0.5)
                     return {x, cross(z, x), z, k.grip - k.fingers * (s.wristBack / native_vr::worldScale())};
             }
@@ -1354,7 +1366,13 @@ namespace
             const V3 dir = far > 1e-6 ? d * (1.0 / far) : unit(W.t - S.t);
             const V3 T = S.t + dir * reach;
             const double cosA = std::clamp((l1 * l1 + reach * reach - l2 * l2) / (2.0 * l1 * reach), -1.0, 1.0), sinA = std::sqrt(1.0 - cosA * cosA);
-            const V3 hint = kUp * -1.0 + right(g_body.drawnFwd) * (0.6 * arm.side) - g_body.drawnFwd * 0.3;
+            V3 hint = kUp * -1.0 + right(g_body.drawnFwd) * (0.6 * arm.side) - g_body.drawnFwd * 0.3;
+            // (the bow drawn: the string arm's elbow goes back along the arrow's line and a little out, as an
+            // archer's does, not down under the hand. Until v0.1.3 it hung under the hand: at full draw the forearm
+            // stood upright and the hand was bent 90 deg forward at the wrist, "his arm inverted" in a player's video)
+            V3 bowAim;
+            if (h == 1 && bowLine(bowAim))
+                hint = bowAim * -1.0 + right(g_body.drawnFwd) * (0.35 * arm.side) - kUp * 0.15;
             V3 perp = hint - dir * dot(hint, dir);
             if (length(perp) < 1e-4)
                 perp = (E.t - S.t) - dir * dot(E.t - S.t, dir);
@@ -1374,6 +1392,19 @@ namespace
                 V3 ax, ay, az;
                 axesOf(q, ax, ay, az);
                 W2 = {ax * length(W.x), ay * length(W.y), az * length(W.z), T};
+            }
+            {
+                // (the wrist's bend against the forearm: a bone runs to its child along its -z, so the forearm runs
+                // along -E2.z and the hand along -W2.z; logged while the bow is drawn, twice a second, with SOTC_VR_TEST_BOWARM=1)
+                V3 aimNow;
+                static const bool on = std::getenv("SOTC_VR_TEST_BOWARM") != nullptr;
+                if (on && bowLine(aimNow) && g_body.frames % 30u == 0u)
+                {
+                    const V3 fore = unit(T - elbow), hand = unit(W2.z * -1.0);
+                    const double bend = std::acos(std::clamp(dot(fore, hand), -1.0, 1.0)) * 180.0 / kPi;
+                    std::fprintf(stderr, "[vr-bowarm] game frame %llu: %s wrist bent %.0f deg from the forearm (hand %.2f %.2f %.2f, forearm %.2f %.2f %.2f, aim %.2f %.2f %.2f)\n",
+                                 static_cast<unsigned long long>(g_body.frames), h ? "right" : "left", bend, hand.x, hand.y, hand.z, fore.x, fore.y, fore.z, aimNow.x, aimNow.y, aimNow.z);
+                }
             }
             Mat Wi;
             if (!invMat(W, Wi))
@@ -2719,6 +2750,38 @@ namespace
             std::fprintf(stderr, "[vr-sword] game frame %llu: the game's %s (its %llu; control mode %08x)\n", static_cast<unsigned long long>(g_body.frames), e.name,
                          static_cast<unsigned long long>(e.n), raw32(raw32(kPlayerPointer) + 0x7E0u));
         e.original(rdram, ctx, runtime);
+    }
+    // The game's own save script: bootMemoryCardSaveScript (0x013A3FC8) sets this word to 1, starts the memory card
+    // save script and waits a frame at a time until it is done, then sets it to 0 (read from the port's recompiled
+    // routine). Its NoBlock twin, which the game's scripts start (mc_save_scr_begin), clears it at once: the count
+    // below is what holds then. SOTC_VR_TEST_DIALOG=<from>:<to> (vblanks) makes it seem so (tests);
+    // SOTC_VR_TEST_MCSAVE=<vblank> starts the game's own save (frameInitHook).
+    constexpr uint32_t kSaveScriptRunning = 0x01466780u;
+    // The game's "controller alert off" count (controllerAlertDisable, 0x0137E828, adds or takes one): the memory card
+    // save script raises it as it begins and lowers it as it ends, so it is above 0 for as long as its questions are
+    // up, whichever way the save was started. [proven headless, run mcwatch: 0 in play, 1 from the save's start (the
+    // NoBlock one, as a shrine's script starts it) until its box closed on No, 0 after]
+    constexpr uint32_t kAlertOff = 0x014664E8u;
+    void gameDialogStep()
+    {
+        static const char *test = std::getenv("SOTC_VR_TEST_DIALOG");
+        static long from = -1, to = -1;
+        if (test && from < 0)
+            std::sscanf(test, "%ld:%ld", &from, &to);
+        const uint64_t vb = ps2_stats::vblanks.load(std::memory_order_relaxed);
+        const bool running = (g_ram && (raw32(kSaveScriptRunning) != 0u || static_cast<int32_t>(raw32(kAlertOff)) > 0)) || (from >= 0 && vb >= static_cast<uint64_t>(from) && vb < static_cast<uint64_t>(to));
+        const bool on = running && native_vr::settings().dialogPad;
+        static bool was = false;
+        static unsigned told = 0;
+        if (running != was && told < 40u)
+        {
+            ++told;
+            std::fprintf(stderr, "[vr-pad] game frame %llu: the game's save script %s%s\n", static_cast<unsigned long long>(g_body.frames),
+                         running ? "runs: the pad is the game's own until it ends" : "has ended: the pad is the first-person one again",
+                         running && !on ? " (no: DIALOG_PAD is off)" : "");
+        }
+        was = running;
+        native_vr::setGameDialog(on);
     }
     void chargeCount(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -5539,6 +5602,19 @@ namespace
     void frameInitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_ram = rdram;
+        {
+            // (test: SOTC_VR_TEST_MCSAVE=<vblank> starts the game's own memory card save there, as a shrine's script does)
+            static const char *mc = std::getenv("SOTC_VR_TEST_MCSAVE");
+            static bool done = false;
+            if (mc && !done && ps2_stats::vblanks.load(std::memory_order_relaxed) >= static_cast<uint64_t>(std::atoll(mc)) && runtime->hasFunction(0x013A4048u))
+            {
+                done = true;
+                R5900Context own = *ctx;
+                SET_GPR_U32(&own, 4, 0u);
+                std::fprintf(stderr, "[vr-pad] test: the game's memory card save started (game frame %llu)\n", static_cast<unsigned long long>(g_body.frames));
+                guestCall(rdram, own, runtime, 0x013A4048u);
+            }
+        }
         if (!g_late)
         {
             g_late = true;
@@ -5710,6 +5786,7 @@ void sotcVrBodyFrameEnd()
         testStateAndWarp(player());
     if (b.cutFrames > 0)
         --b.cutFrames;
+    gameDialogStep();
     if (!b.managerRan)
         native_vr::setFirstPerson(false, 0.0f);
     b.managerRan = false;

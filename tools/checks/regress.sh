@@ -14,7 +14,7 @@ grep "vr-bow\] so far\|the arrow leaves" run/routes/r-bow/last-game.log | tail -
 echo "== sword swings on foot"; run python tools/state_run.py 2 --label r-sword --exe $E --fake --as-vr --set SOTC_VR_FAKE_HANDS=bigswing --set SOTC_VR_TEST_WEAPON=1@7600 $N --stop-vblank 10000
 grep "vr-sword\] so far" run/routes/r-sword/last-game.log | tail -1 | cut -c1-200
 echo "== menu: the new rows, the camera row, quick save and load"; : > run/routes/t-menu-cfg.txt
-run python tools/state_run.py 1 --label r-menu --exe $E --fake --as-vr --set "SOTC_VR_TEST_MENU=open,$(ds 6)r,r,r,$(ds 3)l,r,d,l,r,d,l,r,d,l,r,d,d,l,r,$(ds 27)a,d,a" --set SOTC_VR_QUICK_SLOT=0 --set "SOTC_VR_MENU_FILE=$(pwd -W 2>/dev/null || pwd)/run/routes/t-menu-cfg.txt" $N --stop-vblank 13400
+run python tools/state_run.py 1 --label r-menu --exe $E --fake --as-vr --set "SOTC_VR_TEST_MENU=open,$(ds 6)r,r,r,$(ds 3)l,r,d,l,r,d,l,r,d,l,r,d,d,l,r,$(ds 31)a,d,a" --set SOTC_VR_QUICK_SLOT=0 --set "SOTC_VR_MENU_FILE=$(pwd -W 2>/dev/null || pwd)/run/routes/t-menu-cfg.txt" $N --stop-vblank 13400
 grep "vr-menu\]" run/routes/r-menu/last-game.log | cut -c1-200 | tail -8; grep -i 'quick save\|quick-save\|savestate\|state saved\|state loaded' run/routes/r-menu/last-game.log | tail -4 | cut -c1-200; cat run/routes/t-menu-cfg.txt
 echo "== the headset's own recentre, simulated"; run python tools/state_run.py 3 --label r-space --exe $E --fake --as-vr --set "SOTC_VR_TEST_SPACE_JUMP=5:140:0.6:-0.4:0" --set SOTC_VR_FAKE_HANDS=1 --set SOTC_VR_TEST_WEAPON=1@9350 $N --stop-vblank 9900
 grep "space changed\|recentred" run/routes/r-space/last-game.log | cut -c1-220 | head -4; grep "vr-sword\] so far" run/routes/r-space/last-game.log | tail -1 | cut -c1-120

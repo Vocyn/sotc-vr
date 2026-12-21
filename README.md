@@ -67,13 +67,26 @@ flat with the mod's changes, use `play.cmd`.
 | Holding on with the sword out: hold the right trigger, raise your hand, bring it down | Stab |
 | On a ledge: pull your hands sideways, or push the left stick | Move along the ledge |
 | B | Jump where you look; get on and off Agro |
-| A | Crouch, or hold on |
+| A | Crouch, or hold on. On Agro: spur him (Y does too) |
 | Left trigger | The game's action button: pray at a shrine to save |
+| At a shrine's save questions | A answers yes, the left stick moves the cursor, B goes back (new in v0.1.3, not yet tried in a headset) |
 | Press both sticks in | Switch between first and third person |
-| Left Menu button | Start (the game's pause menu) |
-| Hold the left Menu button for 1 second | The VR menu: recentre, your height, world size, climbing and comfort options, quick save |
+| Left Menu button, or X and Y together | Start (the game's pause menu) |
+| Hold the left Menu button, or X and Y together, for 1 second | The VR menu: recentre, your height, world size, turning (snap or smooth), climbing and comfort options, quick save |
 
 Most features have a row in the VR menu, so what feels wrong can usually be switched off there.
+
+### PlayStation VR2 and other controllers
+
+The buttons above are the Quest's. On PS VR2 (through SteamVR) A, B, X and Y should be Cross, Circle, Square and
+Triangle, and the Quest's Menu button most likely becomes **Options** on the right controller, sent only as a short
+click, so it can't be held for the VR menu. Hold **Square and Triangle together** (X and Y on a Quest) for 1 second
+instead; a quick press of both is Start. This comes from SteamVR's own button mapping file and is not yet tried on
+a PS VR2.
+
+If the sword sits crooked in his fist, open the VR menu and change **Controller angle** until it lines up. You can
+also start with a setting, for example `play-vr.cmd --set SOTC_VR_GRIP_PITCH=30` or
+`play-vr.cmd --set SOTC_VR_TURN=smooth`.
 
 ## Known problems
 

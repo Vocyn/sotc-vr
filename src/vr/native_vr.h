@@ -72,6 +72,10 @@ namespace native_vr
     // stick turns the view and does not reach the game; the left stick is turned so that pushing it forward walks
     // where the head looks), and `basis`: the play space's forward's turn to the left of the game camera's (radians).
     void setFirstPerson(bool active, float basis);
+    // The game's memory card save script is running (a shrine's "save?" and "format?" questions, drawn over play):
+    // while it is, the pad is the game's own, as in its pause menu (A Cross, the stick as held), and no gesture
+    // presses a button. Set by the game thread once a game frame (DIALOG_PAD).
+    void setGameDialog(bool on);
     // The pad as the game is about to read it (sticks -1..1, y down), changed in place for first person.
     // (riding: the left stick reaches the game as it is held, not turned by the head's way; yaw is kept for the log)
     void setStickYaw(bool on, float yaw);
@@ -289,6 +293,12 @@ namespace native_vr
         float holsterSize = 1.0f;     // HOLSTER_SIZE: the zones' radius, times this
         float wristBack = 0.065f;     // WRIST_BACK (m): his wrist behind the controller's grip point
         float handPitchDeg = 0.0f;    // HAND_PITCH: his hand tipped from straight out of the controller's grip (degrees)
+        float gripPitchDeg = 0.0f;    // GRIP_PITCH: each controller's whole pose turned about its own side axis before
+                                      // anything reads it (degrees; + tips its top forward). For controllers whose grip
+                                      // pose sits at another angle than the Quest's (PS VR2 through SteamVR, a guess)
+        bool xyMenu = true;           // XY_MENU (1): X and Y together are a second Menu button (tap Start, hold the VR menu)
+        bool rideASpur = true;        // RIDE_A_SPUR (1): on Agro, A spurs him (the game's Cross); 0: A holds on (R1)
+        bool dialogPad = true;        // DIALOG_PAD (1): while the game's save script runs, the pad is the game's own
         float weaponTiltDeg = 0.0f;   // WEAPON_TILT: the sword's blade tipped forward (+) or back (-) from the controller's handle
         // The player's own size. HEIGHT (metres): typed in; 0: measured from the headset's height over the floor while
         // they stand (at the start and at each recentre: Menu held 1 s). Wander is 1.25 units tall, so the world's
