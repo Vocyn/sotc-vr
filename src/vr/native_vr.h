@@ -68,6 +68,10 @@ namespace native_vr
     bool cullView(float quat[4], float tanSide[4]);
     // The newest head pose in the play space (metres; false: none yet).
     bool headPose(float pos[3], float quat[4]);
+    // A hand's height over the room's floor (metres), from the runtime's floor level (STAGE). Negative: not known - no
+    // floor level, the hand not tracked, or a seated player (the last height read was not a standing person's).
+    // SOTC_VR_TEST_HAND_FLOOR=<m>: both hands that high (tests).
+    float handOverFloor(int hand);
     // First person, set by the game thread once a game frame: whether the pad is the first-person one (the right
     // stick turns the view and does not reach the game; the left stick is turned so that pushing it forward walks
     // where the head looks), and `basis`: the play space's forward's turn to the left of the game camera's (radians).
@@ -79,11 +83,13 @@ namespace native_vr
     // The pad as the game is about to read it (sticks -1..1, y down), changed in place for first person.
     // (riding: the left stick reaches the game as it is held, not turned by the head's way; yaw is kept for the log)
     void setStickYaw(bool on, float yaw);
+    void setStickBody(bool on); // the left stick goes to the game as it is held: he holds on (STICK_BODY)
     void firstPersonPad(float &lx, float &ly, float &rx, float &ry, float turn);
     float camFollowPush(); // what CAM_FOLLOW pushes the game's right stick by now
     void camSenseOk(bool ok);  // the body: he stands or walks, the only states the camera's answer to the stick is judged in
     void camFollowOk(bool ok); // the body: on foot (not while he holds on to a ledge or a colossus) // turn: right positive, as the stick is held
     float turnStick();     // the right stick's x as last read (game thread: turning)
+    float upStick();       // the right stick's y, up positive (game thread: the lock on a colossus while riding)
     bool takeViewToggle(); // both sticks held in for 0.6 s: first person <-> third person
     float takeRecentreYaw(); // the head's yaw (left positive) taken out of the play space by recentres since the last call
     unsigned recentres();    // how many recentres so far
@@ -121,6 +127,7 @@ namespace native_vr
     void setHandTaken(int which, bool taken);
     // The picture darkened by the game thread (0 clear .. 1 black): getting on and off the horse. Eased by the eye loop.
     void setDim(float amount);
+    void setSkinDark(float amount); // the same while the eyes are inside a colossus (vr_body, skinStep)
     float dim(double now);
     // Tests: the left stick held by the mod itself (x to the right, forward where the head looks), in place of the pad's.
     void holdStick(bool on, float x, float forward);
@@ -134,6 +141,9 @@ namespace native_vr
     // (`lead`, s: Triangle is kept back this long after the press while the stick already points the way - on foot he
     // jumps the way his body faces, and needs a moment to turn to a gaze that is not where he faces)
     void jumpStick(bool valid, float x, float forward, float lead = 0.0f);
+    void blockJump(bool on); // the player's own Triangle is kept from the game (0.2 s at most without a repeat)
+    void testTouch();        // (tests, FAKE_HANDS=touch: he has just touched or caught the colossus)
+    bool jumpAsked();        // the player's own Triangle at the pad's last read, kept from the game or not
     bool jumpDown(); // Triangle went to the game at the pad's last read
     // The left stick goes to the game at rest (called each frame it is wanted; it ends 0.2 s after the last call)
     void muteStick(bool on);
@@ -230,6 +240,11 @@ namespace native_vr
     // (tests) points in the play space for the eye dumps' log: where each falls in the left eye's picture
     void setDebugMarks(const float *xyz, int count);
     int debugMarks(float out[8][3]);
+    // The mark of the drawn bow (AIM_MARK): a point of the play space, drawn in each eye where it is. No point: no mark.
+    // A mark not set again for a quarter of a second goes away by itself.
+    void setAimMark(const float *p);
+    bool aimMark(float p[3]);
+    void aimMarkCorners(const View &head, const float p[3], float out[4][3]);
     float headYaw(const View &v); // radians, 0 looking down -z, left positive
 
     // ---- settings (SOTC_VR_<KEY> at start) ----
@@ -248,7 +263,11 @@ namespace native_vr
         float cinemaWidth = 3.6f;     // CINEMA_WIDTH (m)
         bool cinema = false;          // CUTSCENES=screen: cutscenes on a flat screen (default: in 3D around the head)
         uint32_t eyeWidth = 0;        // EYE_WIDTH: eye image width (0: the runtime's recommended size), height follows
-        float eyeScale = 1.0f;        // EYE_SCALE: on the recommended size
+        float eyeScale = 1.0f;        // EYE_SCALE: on the recommended size (the headset's own pictures: set at the start only)
+        float eyeRes = 1.0f;          // EYE_RES (0.5 to 1): the eyes are drawn at this part of that size and stretched to it; can change while playing
+        bool fastEdges = true;        // FAST_EDGES (1): leaves, grass and fur drawn in two passes a mesh in the eyes, not triangle by triangle as the PS2 did
+        bool autoRes = false;         // AUTO_RES (0): EYE_RES goes down by itself, to 0.6 at least, while the graphics card needs longer than a frame
+                                      // of the headset, and back up when there is room (a player's 90 Hz headset at 3040x3100: 12 to 17 ms of 11)
         // MIRROR: what the desktop window shows during play. eye (default): the left eye's picture, cropped to 4:3
         // (costs a copy). flat: the game's normal picture, drawn as well as the eyes (a third pass of every draw; the
         // scripted comparisons need it). 0: nothing new.
@@ -291,12 +310,14 @@ namespace native_vr
                                       // reaching down by the hip to grab fur took out the bow 3 times)
         bool holsters = true;         // HOLSTERS=0: no weapon zones behind the shoulders (sword) and at the left hip (bow)
         float holsterSize = 1.0f;     // HOLSTER_SIZE: the zones' radius, times this
+        float forearmTwist = 0.6f;    // FOREARM_TWIST: the forearm's share of a turn of the hand about it (0: all of it at the wrist)
         float wristBack = 0.065f;     // WRIST_BACK (m): his wrist behind the controller's grip point
         float handPitchDeg = 0.0f;    // HAND_PITCH: his hand tipped from straight out of the controller's grip (degrees)
         float gripPitchDeg = 0.0f;    // GRIP_PITCH: each controller's whole pose turned about its own side axis before
                                       // anything reads it (degrees; + tips its top forward). For controllers whose grip
                                       // pose sits at another angle than the Quest's (PS VR2 through SteamVR, a guess)
         bool xyMenu = true;           // XY_MENU (1): X and Y together are a second Menu button (tap Start, hold the VR menu)
+        bool rideLock = true;         // RIDE_LOCK (1): on Agro, the right stick pushed up keeps the view on the colossus; again: along the horse
         bool rideASpur = true;        // RIDE_A_SPUR (1): on Agro, A spurs him (the game's Cross); 0: A holds on (R1)
         bool dialogPad = true;        // DIALOG_PAD (1): while the game's save script runs, the pad is the game's own
         float weaponTiltDeg = 0.0f;   // WEAPON_TILT: the sword's blade tipped forward (+) or back (-) from the controller's handle
@@ -321,21 +342,28 @@ namespace native_vr
         bool bowAim = true;           // BOW_AIM (1): the arrow flies along the line from the string hand to the bow hand
         float bowNock = 0.45f;        // BOW_NOCK (metres): how near the bow hand the string hand's grip must be squeezed
         bool bowTrigger = true;       // BOW_TRIGGER (1): the right trigger takes the string wherever that hand is, while the bow hand is held out (0: only within BOW_NOCK)
+        bool bowArrow = true;         // BOW_ARROW (1): while the string is held the arrow lies on the bow, over the bow hand, and the string runs to the string hand (0: both as the game hangs them)
+        int aimMark = 1;              // AIM_MARK: the drawn bow's mark: 1 in the world, where the arrow's line meets something; 2 none; 0 the game's own, which goes by its hidden camera
+        int swordLight = 1;           // SWORD_LIGHT: what aims the raised sword's light: 1 the blade, 2 where the player looks, 0 the game's hidden camera
         bool bowPose = true;          // BOW_POSE (1): the bow turns to the line of the hands while drawn, the arrow lies from the string hand through the bow hand
         // KEEP_BODY (1): first person, his own body, what he holds and the horse under him are drawn whichever way the
         // head looks (the game leaves out what its camera does not see, and they are under the eyes, not before them)
         bool keepBody = true;
+        bool keepBig = true;   // KEEP_BIG (1): first person, the colossus he is on or by is never left out for the view alone
+        bool cullDepth = true; // CULL_DEPTH (1): first person, what the game leaves out as behind its own camera or too far from it is asked about again from the head
+        bool nearShow = false; // NEAR_SHOW (0): first person, no model is left out for being close to the eyes (no difference seen, runs nr, nh: off)
         // HEAD_LOCK (lean): the real head moves the view freely near his body, so leaning and ducking work; once it
         // has been more than HEAD_LEASH metres away along the floor (or HEAD_LEASH_DOWN up or down) for
         // HEAD_LEASH_WAIT seconds, or 1.75 times as far at any moment, the view glides back onto his body in
         // HEAD_LEASH_GLIDE seconds and the lean starts again from there. 1: the view never leaves his head (no
         // leaning). xz: the same along the floor only. 0: the head moves freely and is never brought back.
+        float skinKeep = 0.15f;       // SKIN_KEEP (0.15): while he holds on the eyes stay this far (m) out of the skin he holds (0: off)
         bool shakeLock = true;        // SHAKE_LOCK (1): while a colossus shakes him on its fur (9f40, 9f58) the view moves with his body, not held
                                       // where the hands hold: his body and sword stay with the player (asked 2026-12-20, "try a")
         bool ledgeLock = true;        // LEDGE_LOCK (1): hanging from a ledge the view is locked on him there (it goes where the ledge takes him) and
                                       // his own hands grip the edge as the game animates them, the controller's hand while it holds (asked 2026-12-20)
         bool climbLedges = false;      // CLIMB_LEDGES: hanging from a ledge's edge the view hangs from the hands too (off: ledges climb as in build 97ac775b)
-        int bodyShow = 1;             // BODY_SHOW: 0 his whole body is drawn, 1 only his arms while he holds on (the view hangs from the hands then, and his body swings about it), 2 only his arms always
+        int bodyShow = 1;             // BODY_SHOW: 0 his whole body is drawn, 1 only his arms while he holds on (the view hangs from the hands then, and his body swings about it), 2 only his arms always, 3 only his hands always
         int headLock = 3;             // 0 off, 1 all three ways, 2 along the floor only, 3 lean
         float headLeash = 0.20f;      // HEAD_LEASH, metres along the floor
         float headLeashDown = 0.45f;  // HEAD_LEASH_DOWN, metres up or down
@@ -371,6 +399,13 @@ namespace native_vr
                                       // (the game's own slide over the surface, handed the hands' speed); 0: a pull pushes the game's stick
         float climbReachUp = -0.20f;  // CLIMB_REACH_UP: metres from the eyes (down negative) from which a squeezed hand takes hold
         float climbReachOut = 0.45f;  // CLIMB_REACH_OUT: or metres out from the head's line
+        float climbLow = 0.50f;       // CLIMB_LOW (0.50 m): or a hand reached down this near the room's floor (the fur at his feet on a
+                                      // colossus's head or back; a player's report 2026-12-20). 0: off. No floor level or seated: off
+        float climbFront = 0.45f;     // CLIMB_FRONT (0.45 m): or, while he stands, held up before the chest: this far under the eyes at most (0: off).
+                                      // A player's session of 2026-12-21: 14 squeezes there refused, "grabbing not always working"
+        float earlyCatch = 0.35f;     // EARLY_CATCH: a jump at a colossus with a hand held up: the hold is caught at the touch and kept this many seconds for the hand to close (0: off)
+        bool shakePull = true;        // SHAKE_PULL (1): what the hands pull while he is shaken is climbed as soon as he can move
+        bool climbBoss = true;        // CLIMB_BOSS (1): standing on a colossus any squeeze takes hold, wherever the hand is, and the hip gives no bow
         float climbPull = 0.22f;      // CLIMB_PULL: metres of pull that push the game's stick all the way
         float climbEase = 1.5f;       // CLIMB_EASE: seconds of climbing in which a held pull is used up (one pull is one move, not a held stick)
         float climbView = 0.0f;       // CLIMB_VIEW: how much of a pull moves the view at once (1: the hand stays where it took hold). 0 by
@@ -383,10 +418,23 @@ namespace native_vr
         bool ride = true;             // RIDE_VIEW (1): on Agro the view sits over the horse, not on his bobbing head
         bool rideTurn = true;         // RIDE_TURN (1): on Agro the view turns as the horse turns
         float rideUp = 0.0f, rideBack = 0.0f; // RIDE_UP, RIDE_BACK (game units): the riding view's place, moved
-        float rideFade = 1.0f;        // RIDE_FADE (0..1): how dark the picture goes while he gets on and off
+        float rideLean = 0.0f;        // RIDE_LEAN (0..1): how much of his leaning forward at a gallop the riding view goes along with (1 until 2026-12-24)
+        float rideFade = 0.0f;        // RIDE_FADE (0..1): how dark the picture goes while he gets on and off (1 until 2026-12-23: it blinded the leap from Agro to a colossus)
         bool swing = true, raise = true;
         float swingSpeed = 3.0f;
+        bool torchWave = true;     // TORCH_WAVE (1): the eleventh colossus's burning stick lies in the hand as the sword does, and a wave of it is its swing
         bool stabAnywhere = false; // STAB=anywhere: the stab's moves also count while he stands on the ground
+        bool stickBody = true;     // STICK_BODY (1): holding on, every stick goes to the game by the surface he holds, as the game reads it there (0: by its camera, as before 2026-12-22)
+        bool grabAny = false;      // GRAB_ANY: cheat, the parts of a colossus the game marks as no hold are held and climbed like its fur
+        bool endlessGrip = false;  // ENDLESS_GRIP: cheat, his grip never tires
+        float stabPower = 40.0f;   // STAB_POWER: a stab strikes with at least this much of the game's charge (0 to 100; 0: only what it was held for: nothing under 0.6 s, all of it at 2.4 s)
+        bool stabUndo = true;      // STAB_UNDO (1): a raise given up with the game's sword back lowers it again, so that he can climb
+        float stabWait = 0.4f;     // STAB_WAIT (s): with STAB_TRIGGER off, how long the hand stays up open before the sword is drawn back
+        bool stabForward = true;   // STAB_FORWARD (1): holding on with the right trigger held, the sword hand pulled back and thrust forward is a stab too (for a weak point before him)
+        bool stabCrouch = true;    // STAB_CROUCH (1): the stab's moves also count while he crouches (on the ground or on a colossus's back)
+        bool stabFind = true;      // STAB_FIND (1): a stab whose own line misses the fur lands on the fur he holds, under his hand or his chest (0: it is lost, as in the game)
+        bool stabFlat = true;      // STAB_FLAT (1): ... and while he clings to fur that lies level, where the game has a stab of its own
+        bool stabEasy = true;      // STAB_EASY (1): with the right trigger held, holding on, a hand a bit up or out is raised enough, and a short quick jab strikes
         bool stabTrigger = true;   // STAB_TRIGGER (1): the stab's raise counts only with the right trigger held (a reach for a hold or for the holster is no stab)
         bool fakeHands = false;       // FAKE_HANDS=1 (tests): scripted controllers in a session without a headset
         float cullMarginDeg = 15.0f;  // CULL_MARGIN: degrees past the eyes' fov on every side
@@ -411,6 +459,8 @@ namespace native_vr
         bool handed = false; // the game handed a frame over this round, drawn or held back (a cut still loading)
         const char *scene = nullptr;  // "play", "screen", "none"
         uint32_t draws = 0, culled = 0; // per eye pass: drawn, left out as outside the eye's view
+        uint32_t w = 0, h = 0;          // the size the eyes were drawn at
+        uint32_t meshes = 0, textures = 0; // the renderer's caches
     };
     void notePerf(const PerfNote &note);
     // The stall watch. The game thread says where it is (a fixed text) at the mod's own doors; when the headset loop

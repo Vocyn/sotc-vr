@@ -35,7 +35,10 @@
 #include "runtime/ps2_stats.h"
 #include "runtime/state_manager.h"
 
+#include <array>
+#include <map>
 #include "native_vr.h"
+#include "vr_reach.h"
 
 #include <chrono>
 #include <thread>
@@ -48,6 +51,7 @@
 #include <cstdlib>
 #include <cstring>
 
+bool sotcVrHeadView(uint32_t &context, float view[16], float eye[4]); // vr_game.cpp
 namespace
 {
     constexpr uint32_t kSkeletonPose = 0x010B8590u; // manager: a skeleton's pose, bone by bone (the port's decomp_skeleton.cpp)
@@ -350,6 +354,7 @@ namespace
         double weight = 0;       // 0 the game's arm, 1 the controller's
         native_vr::Hand hand;    // the controller as last seen
         bool tracked = false;
+        double twist = 0;        // the hand's turn about the forearm (radians), kept from frame to frame
         V3 target;               // where the wrist was last asked to be (world), and whether the arm could reach it
         bool solved = false, reached = false;
         uint64_t solves = 0, short_ = 0; // game frames solved; of them, out of the arm's reach
@@ -357,6 +362,7 @@ namespace
         uint64_t errN = 0;
     } g_arm[2];
     double headYawOf(const float q[4]);
+    bool g_rideSwing = false; // he is getting on or off Agro: only his arms are drawn (his body swings through the view)
     double g_holdsFor = 0; // seconds left of "he holds on" (BODY_SHOW 1: only his arms are drawn then)
     int g_quatLayout = 0; // 0 not known yet, 1 the pose's quaternions are x y z w of the matrices (written too), -1 not
 
@@ -428,7 +434,38 @@ namespace
     }
     // (the states seen while holding on, climbing and hanging: 9e68 to a078. 9d90, just under them, is the crouch R1
     // gives on the ground: seen in run st9.)
+    bool kneelMode(uint32_t mode) { return mode == 0x018D9D90u || mode == 0x018D9DA8u || mode == 0x018D9DC0u; } // crouched: at rest, the sword back, the strike
+    // The game clings in two ways, by its own names for these states: "clinging 1" on fur that lies level (9dd8; its stab 9df0, the
+    // strike 9e08, "clinging attack, level") and "clinging 2" on fur that stands (9eb0; 9ef8, 9f10, "clinging attack, upright").
+    bool flatMode(uint32_t mode) { return mode == 0x018D9DD8u || mode == 0x018D9DF0u || mode == 0x018D9E08u; }
     bool holdMode(uint32_t mode) { return mode >= 0x018D9E00u && mode < 0x018DA100u; }
+    // In the water: still (a090), swimming (a0a8), a stroke of 57 frames (a0d8), under it (a0f0). They lie in the range above,
+    // and the view is steadied in them as in a hold, but there is no surface to hold: the game reads the stick by its camera, as
+    // on foot. Until 2026-12-25 the stick went to it as in a hold, and he swam where the game's camera looked, not the head: a
+    // player's report from the seventh colossus's lake, seen in runs st1 to st3. SOTC_VR_TEST_SWIM_OLD=1: so again.
+    bool swimMode(uint32_t mode)
+    {
+        static const bool old = std::getenv("SOTC_VR_TEST_SWIM_OLD") != nullptr;
+        return !old && mode >= 0x018DA090u && mode < 0x018DA100u;
+    }
+    // In the air: a jump (9bf8), and the falls and landings (9c10, 9c58, 9c88, 9cb8). The game catches a hold from 9c58
+    // as from a jump (seen 7 times in a player's log of 2026-12-21: 9c58 -> 9ee0).
+    bool airMode(uint32_t m) { return m == 0x018D9BF8u || m == 0x018D9C10u || m == 0x018D9C58u || m == 0x018D9C88u || m == 0x018D9CB8u; }
+    // Standing, more or less still: at rest, turning, crouched, the sword raised, kept off his feet by a moving colossus [guess: 9a60]
+    bool standMode(uint32_t m) { return m == 0x018D99D0u || m == 0x018D9A30u || m == 0x018D9D90u || m == 0x018D9B08u || m == 0x018D9A60u; }
+    // Is he standing on a colossus: the game's own answer (GAMEUTIL_is_parent_collision_attribute_boss: what bears him is
+    // marked as a colossus's), asked at a frame's start every 4th frame and kept half a second.
+    constexpr uint32_t kOnBossAsk = 0x01343AC8u;
+    struct BossFloor
+    {
+        bool now = false;      // the last answer
+        uint64_t seen = 0;     // the frame of the last yes
+        uint64_t asked = 0, yes = 0, failed = 0, told = 0;
+    } g_bossFloor;
+    // (`seen` is written as the frame after the asking one. Until 2026-12-24 this read `frame - seen`, which on the asking frame
+    // itself wrapped round and said no: every 4th frame, standing on him, the colossus was left out of the picture (KEEP_BIG):
+    // "the whole body starts to blink in and out of view", a player's clip of the fifth; 90 of 120 frames in that log.)
+    bool onColossus(uint64_t frame) { return vr_reach::seenLately(frame, g_bossFloor.seen); }
     // Hanging from a ledge's edge: still (9fb8), along it (9fd0, 9fe8), pulling over (9fa0), swung by a colossus
     // (a060, a078). Not 9f88, the leap, which is a leap from fur too.
     bool ledgeMode(uint32_t m)
@@ -450,8 +487,8 @@ namespace
     bool handsWay(uint32_t mode)
     {
         const native_vr::Settings &s = native_vr::settings();
-        if (onHim(mode))
-            return false;
+        if (onHim(mode) || swimMode(mode))
+            return false; // (in the water there is nothing to hold: a squeeze is the game's dive, and the hands' moves steered him, run dv0)
         return s.climbPhysical && (s.climbLedges || mode < 0x018D9F88u);
     }
     // HEAD_BOB off: the view's height one frame on (his steps' rise and fall is left out; a jump, a drop or a slope
@@ -473,12 +510,14 @@ namespace
     struct Climb
     {
         bool grab[2] = {false, false}, was[2] = {false, false}, hanging = false, air = false;
+        bool byAir[2] = {false, false};  // the hold was taken only because he was in the air
+        double landed[2] = {0, 0};       // how long he has been out of the air since
         bool kept[2] = {false, false};   // the hand has let go, and its hold is kept a moment for the other hand to close (CLIMB_SWAP)
         double keptFor[2] = {0, 0};
         uint64_t swaps = 0, swapsTaken = 0, swapsLost = 0;
         V3 anchor[2]; // where a holding hand took hold (play space, metres), brought after the hand as the pull is used up
         V3 pull;      // the view's shift (play space, metres)
-        uint64_t grabs = 0, refused = 0, caught = 0, lost = 0, frames = 0, pulling = 0, told = 0;
+        uint64_t grabs = 0, refused = 0, lowGrabs = 0, frontGrabs = 0, bossGrabs = 0, airDropped = 0, caught = 0, lost = 0, frames = 0, pulling = 0, told = 0;
         double pulled = 0; // metres of pull taken in all
         double stickX = 0, stickF = 0, wentR = 0, wentU = 0, wentF = 0;
         uint64_t moved = 0;
@@ -728,6 +767,7 @@ namespace
         double hold = 0;            // seconds the stick stays pushed after the last distance was owed
         uint64_t owedSince = 0, starts = 0, startFrames = 0, startWorst = 0; // frames from a pull's start to the slide's first run with it
     } g_slide;
+    bool g_shakeDue = false; // SHAKE_PULL: pulls of the shake just over were handed to the holds
     constexpr double kSlideGain = 0.5;
     constexpr double kSlideDead = 0.015; // m a holding hand moves before its move counts (a hand's tremble does not climb him)
     // His head from his root, for the view: while he holds on by the hands it is where his head is as he hangs still,
@@ -815,20 +855,196 @@ namespace
         return finite(o);
     }
     V3 viewPlace(const Player &p, V3 off, V3 steady, double bobY, bool hands);
+    // How far the eyes are from the skin he holds: the game's own surface point under his grip and its axes, which go
+    // with the limb through a shake (his body does not: it is flung about). Counted by what he does; metres of the player's.
+    bool eyeFromSkin(const Player &p, V3 origin, double &d, V3 &n, V3 &pn)
+    {
+        Gp own;
+        V3 gx, gy, gz;
+        float hp[3], hq[4];
+        if (!native_vr::headPose(hp, hq) || !gpTake(own, p.object + 0x90u + 0xC0u) || !gpPlace(own, pn, gx, gy, gz))
+            return false;
+        n = unit(gy);
+        d = dot(origin + playToWorld(hp) * (1.0 / native_vr::worldScale()) - pn, n) * native_vr::worldScale();
+        static const double wrong = std::getenv("SOTC_VR_TEST_SKIN_WRONG") ? std::atof(std::getenv("SOTC_VR_TEST_SKIN_WRONG")) : 0.0; // (tests: the skin taken for this much further out than it is, m)
+        d -= wrong;
+        return std::isfinite(d) && std::fabs(d) < 3.0;
+    }
+    // SKIN_KEEP: while he holds on, whatever the view hangs from (the hands' holds, or his own body while he is shaken:
+    // that one is thrown against the limb, and the eyes went in with it), the eyes stay this far out of the skin he
+    // holds. The view is pushed straight out from the skin: at once, and back over half a second. Worked out at the end
+    // of the camera step for the next frame, so that the arms are posed and the camera is placed with the same push.
+    V3 g_skinPush;
+    void skinStep(const Player &p, V3 origin, double dt)
+    {
+        struct Count { uint64_t n = 0, in = 0, near = 0, bareIn = 0; double least = 9, bareLeast = 9, sum = 0; };
+        static Count c[3];
+        static uint64_t frames = 0, pushed = 0;
+        static double most = 0;
+        static const char *const name[3] = {"at rest", "shaken", "climbing or catching"};
+        const uint32_t mode = p.ok ? raw32(p.object + 0x7E0u) : 0u;
+        const double keep = native_vr::settings().skinKeep, scale = native_vr::worldScale();
+        double d = 0;
+        V3 n, pn, want{};
+        // (nor in 9e98, the game's "afloat, clinging": at the seventh colossus's tail the eyes read as in the skin for 9 s on end)
+        const bool on = p.ok && g_body.first && holdMode(mode) && mode != 0x018D9E68u && mode != 0x018D9E98u && !ledgeMode(mode) && eyeFromSkin(p, origin, d, n, pn);
+        if (on)
+        {
+            const double bare = d - dot(g_skinPush, n) * scale; // (where they would be without the push)
+            // (a slam against the limb comes at 1 to 3 m/s and the push is a frame late: where they will be 0.06 s on counts)
+            static double bareWas = 0;
+            static uint64_t wasAt = 0;
+            const double rate = wasAt + 1u == g_body.frames && dt > 1e-4 ? std::clamp((bare - bareWas) / dt, -4.0, 0.0) : 0.0, soon = bare + rate * 0.06;
+            bareWas = bare, wasAt = g_body.frames;
+            if (keep > 0.0 && soon < keep)
+                want = n * (std::min(keep - soon, 1.0) / scale);
+            static const char *const inside = std::getenv("SOTC_VR_TEST_SKIN_IN"); // (tests: the eyes put that far INTO the skin, m)
+            if (inside)
+                want = n * ((-std::atof(inside) - bare) / scale);
+            Count &k = c[mode == 0x018D9EB0u ? 0 : mode == 0x018D9F40u || mode == 0x018D9F58u ? 1 : 2];
+            ++k.n, k.in += d < 0.0 ? 1u : 0u, k.near += d < 0.10 ? 1u : 0u, k.least = std::min(k.least, d), k.sum += d, k.bareIn += bare < 0.0 ? 1u : 0u, k.bareLeast = std::min(k.bareLeast, bare);
+            static const bool each = std::getenv("SOTC_VR_TEST_SKIN") != nullptr;
+            if (each && frames % 6u == 0u)
+                std::fprintf(stderr, "[vr-skin] frame %llu mode %04x: %.3f m, without the push %.3f\n", static_cast<unsigned long long>(g_body.frames), mode & 0xFFFFu, d, bare);
+            if (++frames % 600u == 0u)
+                for (int i = 0; i < 3; ++i)
+                    if (c[i].n)
+                        std::fprintf(stderr, "[vr-skin] %s: %llu frames held, the eyes in the skin in %llu, nearer than 0.10 m in %llu; nearest %.2f m, on average %.2f (without the push: in it in %llu, nearest %.2f); pushed out in %llu frames, %.2f m at most\n",
+                                     name[i], static_cast<unsigned long long>(c[i].n), static_cast<unsigned long long>(c[i].in), static_cast<unsigned long long>(c[i].near), c[i].least, c[i].sum / c[i].n,
+                                     static_cast<unsigned long long>(c[i].bareIn), c[i].bareLeast, static_cast<unsigned long long>(pushed), most);
+        }
+        // (The picture is NOT darkened for it. Builds ce78f4e7 and d3695aad did, for the frame or two in the skin seen on
+        // the first colossus's calf; on the third's arm a player had it black for up to 2.7 s at a time (2026-12-23). The
+        // skin is only known as a flat plane at his hold, so "in it" can be wrong for as long as he hangs there, and a
+        // wrong push is a far smaller harm than no picture. SOTC_VR_TEST_SKIN_DARK=1: darkened as then.)
+        static const bool dark = std::getenv("SOTC_VR_TEST_SKIN_DARK") != nullptr;
+        native_vr::setSkinDark(dark && on && keep > 0.0 && d < -0.05 ? static_cast<float>(std::clamp((-0.05 - d) / 0.10, 0.0, 1.0)) : 0.0f);
+        // (each stretch of it longer than a quarter second is written down, to learn which it was: his eyes in, or the plane wrong)
+        {
+            static double inFor = 0, deepest = 0, bareDeep = 0;
+            static V3 n0;
+            static uint32_t mode0 = 0, poly0 = 0;
+            static uint64_t from = 0, told = 0;
+            if (on && d < -0.05)
+            {
+                if (inFor <= 0.0)
+                    deepest = bareDeep = 0, n0 = n, mode0 = mode, poly0 = raw32(p.object + 0x90u + 0xC4u), from = g_body.frames;
+                inFor += dt, deepest = std::min(deepest, d), bareDeep = std::min(bareDeep, d - dot(g_skinPush, n) * scale);
+            }
+            else if (inFor > 0.0)
+            {
+                if (inFor > 0.25 && ++told <= 60u)
+                    std::fprintf(stderr, "[vr-skin] game frames %llu to %llu: the eyes read as in the skin for %.2f s, %.2f m deep at most (%.2f without the push); mode %04x then %04x, surface %08x then %08x, its way out "
+                                         "%.2f %.2f %.2f; hands holding %d%d\n", static_cast<unsigned long long>(from), static_cast<unsigned long long>(g_body.frames), inFor, -deepest, -bareDeep, mode0 & 0xFFFFu,
+                                 mode & 0xFFFFu, poly0, p.ok ? raw32(p.object + 0x90u + 0xC4u) : 0u, n0.x, n0.y, n0.z, g_tie.on[0], g_tie.on[1]);
+                inFor = 0;
+            }
+        }
+        // (how the push changes the way the view moves: its change of speed from frame to frame, with it and without)
+        {
+            static V3 a1, a2, b1, b2;
+            static int have = 0;
+            static double with = 0, without = 0, worstWith = 0, worstWithout = 0;
+            static uint64_t m = 0;
+            const V3 bareAt = origin - g_skinPush;
+            have = on ? have + 1 : 0;
+            if (have > 2)
+            {
+                const double x = length(origin - a1 * 2.0 + a2) * scale, y = length(bareAt - b1 * 2.0 + b2) * scale;
+                with += x, without += y, worstWith = std::max(worstWith, x), worstWithout = std::max(worstWithout, y);
+                if (++m % 600u == 0u)
+                    std::fprintf(stderr, "[vr-skin] the view's jerk, m a frame a frame: %.4f with the push, %.4f without; worst %.3f and %.3f\n", with / m, without / m, worstWith, worstWithout);
+            }
+            a2 = a1, a1 = origin, b2 = b1, b1 = bareAt;
+        }
+        const double grow = length(want) > length(g_skinPush) ? 0.03 : 0.25;
+        g_skinPush = g_skinPush + (want - g_skinPush) * (1.0 - std::exp(-dt / grow));
+        if (!finite(g_skinPush) || (length(want) < 1e-6 && length(g_skinPush) < 0.002))
+            g_skinPush = V3{};
+        if (length(g_skinPush) > 0.0)
+            ++pushed, most = std::max(most, length(g_skinPush) * scale);
+    }
     // Each frame, before the view is placed (game thread, in the camera step).
+    double colossusFar(const Player &p);
+    uint32_t g_bossNow();
+    bool nearColossus(const Player &p) { return colossusFar(p) < 15.0; }
+    // SHAKE_PULL. While a colossus shakes him the game moves him nowhere, and the holds are given up (SHAKE_LOCK): what the
+    // hands pulled meanwhile was lost. On the sixth colossus's beard he is shaken 66 frames at a time with a median of 11
+    // calm ones between (a player's log, 2026-12-24): hardly a pull counted. So the pulls are added up along his own axes, with
+    // what was still owed as the shake began, and handed to the holds as they are taken again: the view glides there, his body after it.
+    struct ShakePull
+    {
+        double x = 0, z = 0; // world units along his root's X (across) and Z (up him)
+        double x0 = 0, z0 = 0; // of that, still owed as the shake began
+        bool have = false, was[2] = {false, false};
+        V3 at[2];
+        uint64_t paid = 0, told = 0;
+        double sum = 0;
+        uint64_t stuck = 0;      // slides in a row that did not move him
+        int after = 0;           // rest frames counted since the last shake
+        double went = 0, asked = 0, totalAsked = 0, totalWent = 0; // what he then climbed of it, along its way
+        V3 way;
+    } g_shakePull;
+    constexpr double kShakePullMost = 0.8, kShakePullLeast = 0.10; // m
+    void shakePullStep(const Player &p, uint32_t mode)
+    {
+        ShakePull &k = g_shakePull;
+        const native_vr::Settings &s = native_vr::settings();
+        V3 X, Y, Z;
+        const bool shaken = p.ok && shakeLocked(mode) && s.climbPhysical;
+        if (!shaken || !rootAxes(p.object, X, Y, Z))
+        {
+            k.was[0] = k.was[1] = false;
+            if (!p.ok || !holdMode(mode) || ledgeMode(mode) || !(g_climb.grab[0] || g_climb.grab[1]))
+                k.have = false, k.x = k.z = 0;
+            return;
+        }
+        if (!k.have)
+        {
+            k.have = true, k.x = k.z = 0;
+            if (g_slide.steadyHave && g_slide.on && g_shakePull.stuck < 5u) // (nothing of a pull the game was not letting him make)
+                k.x = dot(g_slide.steady, X), k.z = dot(g_slide.steady, Z);
+            k.x0 = k.x, k.z0 = k.z;
+        }
+        V3 sum{};
+        int n = 0;
+        for (int h = 0; h < 2; ++h)
+        {
+            native_vr::Hand now;
+            const bool holds = g_climb.grab[h] && !g_climb.kept[h] && native_vr::hand(h, now) && now.valid;
+            if (holds)
+            {
+                const V3 is{now.pos[0], now.pos[1], now.pos[2]};
+                if (k.was[h] && length(is - k.at[h]) < 0.25)
+                    sum = sum + (k.at[h] - is), ++n;
+                k.at[h] = is;
+            }
+            k.was[h] = holds;
+        }
+        if (n > 0)
+        {
+            const float v[3] = {static_cast<float>(sum.x / n), static_cast<float>(sum.y / n), static_cast<float>(sum.z / n)};
+            const V3 w = playToWorld(v) * (1.0 / native_vr::worldScale());
+            k.x += dot(w, X), k.z += dot(w, Z);
+            const double most = kShakePullMost / native_vr::worldScale(), size = std::hypot(k.x, k.z);
+            if (size > most)
+                k.x *= most / size, k.z *= most / size;
+        }
+    }
     void tieStep(const Player &p, double dt)
     {
         ProfScope prof(1);
         profReport(g_body.frames);
-        if (static const bool full = std::getenv("SOTC_VR_TEST_GRIP_FULL") != nullptr; full && p.ok)
+        if (static const bool test = std::getenv("SOTC_VR_TEST_GRIP_FULL") != nullptr; p.ok)
         {
-            // (tests: his grip does not tire - the gauge is kept at the most it has been)
+            // (ENDLESS_GRIP, a cheat row in the menu, and tests: his grip does not tire - the gauge is kept at the most it has been)
+            const bool full = test || native_vr::settings().endlessGrip;
             static float most = 0.0f;
             float now;
             std::memcpy(&now, g_ram + (0x011E3EE0u & 0x1FFFFFCu), 4);
             if (now > most)
                 most = now;
-            else
+            else if (full && now < most)
                 std::memcpy(g_ram + (0x011E3EE0u & 0x1FFFFFCu), &most, 4);
         }
         if (static const char *slot = std::getenv("SOTC_VR_TEST_EDGE_SAVE"); slot && *slot && p.ok)
@@ -892,6 +1108,14 @@ namespace
             if (reach && !was && told < 100u && ++told)
                 std::fprintf(stderr, "[vr-tie] game frame %llu: he reaches in the air with nothing caught yet (mode 9e68): the view stays on his body\n", static_cast<unsigned long long>(b.frames));
             was = reach;
+        }
+        shakePullStep(p, mode);
+        if (ShakePull &k = g_shakePull; k.after > 0 && !(p.ok && mode == 0x018D9EB0u && --k.after > 0))
+        {
+            k.after = 0, k.totalAsked += k.asked, k.totalWent += k.went;
+            if (k.told <= 200u)
+                std::fprintf(stderr, "[vr-shake] game frame %llu: of the %.2f m pulled in the shake he climbed %.2f m in the calm after it (in all %.1f of %.1f m, SHAKE_PULL %s)\n", static_cast<unsigned long long>(g_body.frames),
+                             k.asked * native_vr::worldScale(), k.went * native_vr::worldScale(), k.totalWent * native_vr::worldScale(), k.totalAsked * native_vr::worldScale(), native_vr::settings().shakePull ? "on" : "off");
         }
         const V3 base = p.ok ? viewPlace(p, b.off, b.steadyPos, b.bobY, false) : V3{};
         const V3 cur = t.have ? t.origin : base + g_slide.owed; // (where the play space's origin is seen now)
@@ -973,6 +1197,26 @@ namespace
             }
             else if (t.snapLeft <= 0.0 || !t.on[t.lead])
                 t.snapDue = false;
+        }
+        if (ShakePull &k = g_shakePull; k.have && rest)
+        {
+            if (V3 X, Y, Z; std::hypot(k.x, k.z) * native_vr::worldScale() > kShakePullLeast && rootAxes(p.object, X, Y, Z))
+            {
+                const V3 shift = X * k.x + Z * k.z;
+                k.after = 20, k.went = 0, k.asked = length(shift), k.way = unit(shift);
+                if (s.shakePull)
+                {
+                    for (int h = 0; h < 2; ++h)
+                        if (t.on[h])
+                            tieSet(h, t.last[h] + shift, p.object);
+                    t.adj = t.adj - shift, g_shakeDue = true;
+                }
+                ++k.paid, k.sum += length(shift) * native_vr::worldScale();
+                if (++k.told <= 200u)
+                    std::fprintf(stderr, "[vr-shake] game frame %llu: the shake is over: %.2f m across and %.2f m up him, pulled meanwhile (owed before it: %.2f and %.2f), are climbed now (%llu such, %.1f m)\n",
+                                 static_cast<unsigned long long>(b.frames), k.x * native_vr::worldScale(), k.z * native_vr::worldScale(), k.x0 * native_vr::worldScale(), k.z0 * native_vr::worldScale(), static_cast<unsigned long long>(k.paid), k.sum);
+            }
+            k.have = false, k.x = k.z = 0;
         }
         V3 o;
         if (!tieOrigin(o, false))
@@ -1076,14 +1320,22 @@ namespace
         }
         if (b.rideW > 0.0 && b.seatHave && horseNow(hp, f))
         {
-            const V3 seat = hp + right(f) * b.seat.x + kUp * (b.seat.y + s.rideUp) + f * (b.seat.z - s.rideBack);
+            // RIDE_LEAN, asked for by a player, 2026-12-24 ("at full run, Agro's head constantly smacks you in the face"): at a walk his
+            // head is 0.16 behind the horse's middle, at a full gallop he leans to 0.20 before it, and the horse's neck comes up to
+            // 0.40 from there at every stride (run gz1; game units). The view stays where it sits at a walk, only he leans, and it
+            // rises by 0.18 with a full lean, as a rider stands in the stirrups: kept back alone it was still in the mane for 6
+            // frames of a stride, 0.2 further back as well; 0.15 higher the horse's head stayed under the horizon (runs ln0, lu1, lu2).
+            constexpr double kUpright = -0.12, kLean = 0.32, kRise = 0.18;
+            const double over = std::max(0.0, b.seat.z - kUpright), kept = 1.0 - s.rideLean;
+            const double z = b.seat.z - over * kept, rise = kRise * std::min(1.0, over / kLean) * kept;
+            const V3 seat = hp + right(f) * b.seat.x + kUp * (b.seat.y + rise + s.rideUp) + f * (z - s.rideBack);
             const double u = b.rideW, e = u * u * (3.0 - 2.0 * u);
             if (length(seat - at) < 6.0)
                 at = at + (seat - at) * e;
         }
         {
             const float pull[3] = {static_cast<float>(g_climb.pull.x), static_cast<float>(g_climb.pull.y), static_cast<float>(g_climb.pull.z)};
-            at = at + playToWorld(pull) * (1.0 / native_vr::worldScale()) + (hands ? g_slide.owed : V3{});
+            at = at + playToWorld(pull) * (1.0 / native_vr::worldScale()) + (hands ? g_slide.owed + g_skinPush : V3{});
         }
         // The eyes are ahead of his head joint along his body's own front - the way the head leads his body - not along
         // the play space's forward. Until 2026-12-19 it was the play space's: facing the way he started the eyes were
@@ -1110,7 +1362,7 @@ namespace
     {
         // (hands that hold: the play space hangs from them, wherever his body is this frame)
         if (V3 o; g_tie.have && tieOrigin(o, true))
-            return g_lastTied = true, g_lastOrigin = o;
+            return g_lastTied = true, g_lastOrigin = o + g_skinPush;
         return g_lastOrigin = poseBase(p, true) + g_ledgeGlide;
     }
     // ---- his body drawn under the view while the hands hold (CLIMB_BODY) ----
@@ -1146,7 +1398,7 @@ namespace
             return a.step;
         a.frame = g_body.frames, a.step = V3{}, a.arms = false;
         const native_vr::Settings &s = native_vr::settings();
-        if (!g_body.first || !g_body.have || !s.climbBody || !s.climbPhysical || s.bodyShow == 2 || (s.bodyShow == 1 && g_holdsFor > 0.0))
+        if (!g_body.first || !g_body.have || !s.climbBody || !s.climbPhysical || s.bodyShow >= 2 || (s.bodyShow == 1 && g_holdsFor > 0.0))
             return a.step; // (off; or only his arms are drawn: they come from under the head, see armsToHands)
         float hp[3], hq[4];
         if (!(a.w > 0.0) || !native_vr::headPose(hp, hq))
@@ -1202,7 +1454,16 @@ namespace
         };
         return {origin + playToWorld(hd.pos) * (1.0 / native_vr::worldScale()), world(F), world(N), world(H)};
     }
+    V3 g_handleAsk; // (tests) the way the right controller's handle points, in the world, as last asked
+    struct StabFind
+    {
+        PS2Runtime::RecompiledFunction original = nullptr;
+        uint64_t struckAt = 0, asked = 0, missed = 0, refused = 0, found = 0, weak = 0;
+        uint32_t strikeMissed = 0, strikeRefused = 0, strikeTakes = 0, strikeFound = 0, strikeWeak = 0, strikeAsked = 0; // (of the strike under way, for its line in the log)
+    } g_find;
+    bool bowDrawn(uint32_t mode); // the game's own draw, by the control mode
     bool bowLine(V3 &aim); // the bow is drawn and the hands are apart: the way from the string hand to the bow hand (world)
+    void lineStep(uint32_t matrices); // the arrow's line, from the hands just posed
     double g_arrowSign = 1.0; // (TEST_ARROW_SIGN) which end of the arrow the game calls its front
     // His wrist bone as the controller holds it: its matrix (unit axes; .t the wrist's place). With a sword in the
     // hand the blade lies along the handle; else the fingers point out of the grip.
@@ -1210,7 +1471,9 @@ namespace
     {
         const native_vr::Settings &s = native_vr::settings();
         const Held &held = g_held[h];
-        if (held.have && h == 1 && raw32(kSelectWeapon) == 1u && g_body.frames - held.seen < 30u)
+        if (h == 1)
+            g_handleAsk = k.handle;
+        if (held.have && h == 1 && (raw32(kSelectWeapon) == 1u || (s.torchWave && raw32(kSelectWeapon) == 9u)) && g_body.frames - held.seen < 30u)
         {
             // two frames, one in the bone, one in the world: the blade and the palm's way out (the bone's -y)
             const V3 e1 = held.blade, pl{0, -1, 0};
@@ -1235,7 +1498,12 @@ namespace
             // an arrow on it, which it never measured while drawing. SOTC_VR_TEST_STRING_OLD=1: so again)
             if (h == 0 || !stringOld)
             {
-                const V3 z = aim * -1.0, x = unit(k.handle - z * dot(k.handle, z));
+                // (which side is up: along the handle, so the bow's limbs stand as the controller does; and against it for
+                // the bow hand, as the bare left hand's x runs, his world being left-handed. Along it for both hands
+                // the bow hand was turned over about the line, half a turn from the player's own, until v0.1.3: "bow
+                // hand still inverted", a player's video. SOTC_VR_TEST_BOW_FLIP=1: so again)
+                static const bool flipOld = std::getenv("SOTC_VR_TEST_BOW_FLIP") != nullptr;
+                const V3 z = aim * -1.0, x = unit(k.handle - z * dot(k.handle, z)) * (h == 0 && !flipOld ? -1.0 : 1.0);
                 static const bool rollLog = std::getenv("SOTC_VR_TEST_BOWARM") != nullptr;
                 if (rollLog && g_body.frames % 30u == 0u)
                 {
@@ -1244,8 +1512,30 @@ namespace
                     std::fprintf(stderr, "[vr-bowarm] game frame %llu: %s hand's y against the bare hand's %.2f, x against the bare hand's %.2f\n",
                                  static_cast<unsigned long long>(g_body.frames), h ? "right" : "left", dot(cross(z, x), yb), dot(x, cross(yb, zb)));
                 }
+                // (the string hand: the arrow does not lie along the wrist's -z but some 16 deg to the palm's side of it.
+                // Read off the game's own full draw, where the arrow runs to the bow hand (left wrist from the right one,
+                // in the right one's frame: -0.023 -0.170 -0.584). Laid along -z the arrow passed 9 cm under the bow's
+                // grip: "the arrow is not resting in the middle of the bow but more below it", a player's video.
+                // SOTC_VR_TEST_ARROW=<x>,<y>,<z>,<rest>: another way of the arrow in the wrist's frame, and how far over the bow hand it lies (m))
+                static const std::array<float, 4> way = []
+                {
+                    std::array<float, 4> v{-0.035f, -0.27f, -0.962f, 0.04f};
+                    if (const char *e = std::getenv("SOTC_VR_TEST_ARROW"))
+                        std::sscanf(e, "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]);
+                    return v;
+                }();
+                const double unitM = 1.0 / native_vr::worldScale();
+                if (h == 1 && length(x) > 0.5 && !flipOld)
+                {
+                    // (to the place over the bow hand where the arrow rests; the shot itself goes along the hands' line)
+                    const double sep = std::max(0.2, length(g_arm[0].target - g_arm[1].target));
+                    const V3 E1 = unit(aim * sep + x * (way[3] * unitM)), E2 = unit(x - E1 * dot(x, E1)), E3 = cross(E1, E2);
+                    const V3 e1 = unit(V3{way[0], way[1], way[2]}), e2 = unit(V3{1, 0, 0} - e1 * e1.x), e3 = cross(e1, e2);
+                    const V3 X = E1 * e1.x + E2 * e2.x + E3 * e3.x, Y = E1 * e1.y + E2 * e2.y + E3 * e3.y, Z = E1 * e1.z + E2 * e2.z + E3 * e3.z;
+                    return {X, Y, Z, k.grip + Z * (s.wristBack * unitM)};
+                }
                 if (length(x) > 0.5)
-                    return {x, cross(z, x), z, k.grip - k.fingers * (s.wristBack / native_vr::worldScale())};
+                    return {x, cross(z, x), z, (flipOld ? k.grip - k.fingers * (s.wristBack * unitM) : k.grip + z * (s.wristBack * unitM))};
             }
             else if (held.have && g_body.frames - held.seen < 30u)
             {
@@ -1265,6 +1555,7 @@ namespace
         return {cross(y, z), y, z, k.grip - k.fingers * (s.wristBack / native_vr::worldScale())};
     }
 
+    Mat g_gameHand[2]; // his wrists' matrices as the game posed them this frame, before the controllers' arms
     uint64_t g_strikeUntil = 0; // (the game frame until which a strike just asked for keeps the arms the game's)
     // After the game posed the player's upper body: the arms.
     void armsToHands(uint32_t matrices, uint32_t quats)
@@ -1275,7 +1566,7 @@ namespace
         ProfScope prof(5);
         const V3 origin = poseOrigin(p);
         for (int h = 0; h < 2; ++h)
-            g_tie.gameWrist[h] = bonePos(matrices, kArm[h].wrist);
+            g_tie.gameWrist[h] = bonePos(matrices, kArm[h].wrist), g_gameHand[h] = loadMat(matrices + kArm[h].wrist * 0x40u);
         g_tie.gameWristAt = g_body.frames;
         // (while the hands hold, the view hangs from them and his body may swing a metre from it: the arms then come
         // from where the player's own shoulders are - under the head - not from his body's)
@@ -1286,7 +1577,7 @@ namespace
         // (glued for as long as only his arms are drawn in a climb: through a let-go, a hand-over-hand gap, a reach and
         // the air between two holds, not only while a hand is tied. Until 2026-12-20 a tie was asked for, and the arms
         // went back to his body's shoulders, wherever the game had them, within 5 frames of every let-go.)
-        loose = std::clamp(loose + ((show == 2 || show == 1) && (g_tie.have || g_holdsFor > 0.0) && !onHim(raw32(p.object + 0x7E0u)) ? 0.2 : -0.2), 0.0, 1.0);
+        loose = std::clamp(loose + (show != 0 && (g_tie.have || g_holdsFor > 0.0) && !onHim(raw32(p.object + 0x7E0u)) ? 0.2 : -0.2), 0.0, 1.0);
         if (static const bool off = std::getenv("SOTC_VR_TEST_NO_SHOULDERS") != nullptr; off)
             loose = 0.0; // (tests: the arms stay on his body's shoulders)
         float headP[3], headQ[4];
@@ -1394,6 +1685,44 @@ namespace
                 W2 = {ax * length(W.x), ay * length(W.y), az * length(W.z), T};
             }
             {
+                // FOREARM_TWIST: a turn of the hand about the forearm (palm up, palm down) is the forearm's own, its two
+                // bones crossing. The game's arm has one bone there, and with all of the turn at the wrist joint the
+                // skin between was wrung to a thread ("hands and wrists twist into knots", a player's video). So the
+                // forearm takes its share, and the upper arm a little of that, about their own lengths: no joint moves.
+                const V3 along = unit(E2.z);
+                const V3 a = unit(E2.x - along * dot(E2.x, along)), b = cross(along, a), c = W2.x - along * dot(W2.x, along);
+                // (counted from where the skin is not wrung: his hands' bones lie 100 deg round from the forearms', the left
+                // one way and the right the other. Read off the game's own poses, 88 to 118, and seen in pictures of the
+                // left wrist through a whole turn: full at 93 to 141 deg, a thread at -45 to -80)
+                const double rest = (h == 0 ? 100.0 : -100.0) * kPi / 180.0;
+                const double turn = length(c) > 0.2 * length(W2.x) ? wrapPi(std::atan2(dot(c, b), dot(c, a)) - rest) : st.twist;
+                // (half a turn is the same to the left and to the right: past it the arm keeps to the side it came from)
+                double full = turn + 2.0 * kPi * std::round((st.twist - turn) / (2.0 * kPi));
+                if (std::fabs(full) > 1.25 * kPi)
+                    full = turn;
+                st.twist = full;
+                const auto spin = [&](Mat &m, V3 axis, double by)
+                {
+                    const double cs = std::cos(by), sn = std::sin(by);
+                    m.x = m.x * cs + cross(axis, m.x) * sn, m.y = m.y * cs + cross(axis, m.y) * sn;
+                };
+                const double share = std::clamp(static_cast<double>(set.forearmTwist), 0.0, 1.0);
+                if (std::isfinite(full) && share > 0.0)
+                {
+                    spin(E2, along, full * share);
+                    spin(S2, unit(S2.z), full * share * 0.35);
+                }
+                else if (!std::isfinite(full))
+                    st.twist = 0.0;
+                if (static const bool on = std::getenv("SOTC_VR_TEST_TWIST") != nullptr; on && g_body.frames % 10u == 0u)
+                {
+                    const V3 gz = unit(E.z), ga = unit(E.x - gz * dot(E.x, gz)), gb = cross(gz, ga);
+                    std::fprintf(stderr, "[vr-twist] game frame %llu: %s hand turned %.0f deg about the forearm; as the game posed it %.0f (the forearm against the upper arm %.0f)\n",
+                                 static_cast<unsigned long long>(g_body.frames), h ? "right" : "left", full * 180.0 / kPi, std::atan2(dot(W.x, gb), dot(W.x, ga)) * 180.0 / kPi,
+                                 std::atan2(dot(E.x, cross(unit(S.z), unit(S.x))), dot(E.x, unit(S.x))) * 180.0 / kPi);
+                }
+            }
+            {
                 // (the wrist's bend against the forearm: a bone runs to its child along its -z, so the forearm runs
                 // along -E2.z and the hand along -W2.z; logged while the bow is drawn, twice a second, with SOTC_VR_TEST_BOWARM=1)
                 V3 aimNow;
@@ -1440,6 +1769,7 @@ namespace
             st.solved = true;
             st.reached = std::fabs(far - reach) < 0.004;
         }
+        lineStep(matrices);
     }
 
     // Once a game frame, with the frame's camera built: the controllers as they are now, the blend, and how far each
@@ -1480,10 +1810,14 @@ namespace
             // lands - runs hs2 E and G: 2 hits of 8, against 14 of 14 with the arms its own; freed for the strike's 9
             // frames alone, 1 of 9; freed from the moment the sword is back, 17 of 17 (runs hs4). So while the sword
             // is back and while it strikes, the sword arm is the game's: its own raised arm, then its own strike.)
-            static const int stabArm = std::getenv("SOTC_VR_STAB_ARM") ? std::atoi(std::getenv("SOTC_VR_STAB_ARM")) : 1; // 0: neither arm, 1: the right, 2: both
+            static const int stabArm = std::getenv("SOTC_VR_STAB_ARM") ? std::atoi(std::getenv("SOTC_VR_STAB_ARM")) : 2; // 0: neither arm, 1: the right, 2: both
+            // (Both arms while he clings, 2026-12-24. On level fur, with the holding arm on its controller, the game cuts the strike
+            // short: 4 frames, 14 of 14; with both arms its own 7 to 10, 20 of 21 (runs fw, fx). On standing fur it makes no
+            // difference that was shown: the holding arm is the game's there already. Crouched the left hand holds nothing: the right only.)
             static const bool stabBack = std::getenv("SOTC_VR_STAB_ARM_BACK") ? std::atoi(std::getenv("SOTC_VR_STAB_ARM_BACK")) != 0 : true; // (also while the sword is back)
             const uint32_t modeNow = p.ok ? raw32(p.object + 0x7E0u) : 0u;
-            if (p.ok && (modeNow == 0x018D9F10u || (stabBack && modeNow == 0x018D9EF8u) || g_body.frames < g_strikeUntil) && (stabArm == 2 || (stabArm == 1 && h == 1)))
+            if (p.ok && (modeNow == 0x018D9F10u || modeNow == 0x018D9DC0u || (native_vr::settings().stabFlat && modeNow == 0x018D9E08u) ||
+                         (stabBack && (modeNow == 0x018D9EF8u || modeNow == 0x018D9DA8u || (native_vr::settings().stabFlat && modeNow == 0x018D9DF0u))) || g_body.frames < g_strikeUntil) && (h == 1 ? stabArm >= 1 : stabArm == 2 && !kneelMode(modeNow)))
                 st.weight = 0.0;
         }
     }
@@ -1548,7 +1882,8 @@ namespace
         w.wait -= dt;
         if (w.wait > 0)
             return;
-        const int from = weaponIndex(now), to = weaponIndex(w.want);
+        // (the burning stick, 9, comes after the bare hand and before the sword: one press on from it is the sword, and he drops it)
+        const int from = now == 9u ? 2 : weaponIndex(now), to = weaponIndex(w.want);
         if (from < 0 || to < 0 || w.tries >= 8 || !first) // (the game lets some presses pass unanswered: 4 were needed once)
         {
             ++w.failed;
@@ -1556,7 +1891,7 @@ namespace
             w.want = 0;
             return;
         }
-        native_vr::pressButtons((to - from + 3) % 3 == 1 ? native_vr::kRight : native_vr::kLeft, 0.10);
+        native_vr::pressButtons(now == 9u || (to - from + 3) % 3 == 1 ? native_vr::kRight : native_vr::kLeft, 0.10);
         ++w.tries;
         w.wait = 0.40;
     }
@@ -1593,12 +1928,22 @@ namespace
         bool armed = true, raised = false, aimOn = false;
         bool moving = false, fired = false; // a fast move of the blade is under way; it has counted as a swing
         int why = -1, whyFrames[5] = {};
+        double undoUntil = 0; // a raise of the gesture's own was given up: until then a sword seen back is lowered again
+        double upAt = 0; // when the hand went up for the stab now wanted
         double moveBegan = 0, topSpeed = 0, topHandSpeed = 0;
         V3 topHand;
         uint64_t afterWindUp = 0;
         double slowFor = 0, lockUntil = 0, raiseRest = 0, raiseOff = 0, raiseEnded = -10;
         int stab = 0; // 0 the hand is down, 1 it is up (the sword wanted back)
         double low = 0, peak = 0, stabAt = 0, backAt = 0;
+        // (STAB_FORWARD: the hand's place in the play space along the way he looked, level, as the trigger was squeezed)
+        bool fwdOn = false, fwdNear = false, fwdOnly = false, fwdArmed = false; // squeezed; the hand lay by the body then; the raise began by a pull back; a thrust forward counts
+        V3 fwdFrom, fwdWay{0, 0, -1}, fwdRear;
+        bool easyFresh = true; // STAB_EASY: the trigger has been up since the last raise
+        double easyFor = 0, easyLow = 0, easyFrom = 0; // (easyFrom: the hand's height as the raise began) and how long it has been squeezed without the grip (s), and the hand's lowest since
+        double fwdFront = 0, fwdBack = 0;
+        uint64_t thrusts = 0;
+        bool hasty = false; // the hand was raised while a stab was owed: a stab for certain, not a reach
         bool wasBack = false;
         int tick = -1;
         uint64_t asks = 0, empty = 0, quick = 0, reaches = 0;
@@ -1641,6 +1986,120 @@ namespace
         PS2Runtime::RecompiledFunction arrowOriginal = nullptr, startOriginal = nullptr;
     } g_bow;
     double wallSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    // ---- the arrow on the bow (BOW_ARROW) ----
+    // The game hangs the arrow on the string hand as its own animation needs it, and the string's two halves on the
+    // bow's tips, bent to where that animation's hand would be. With the player's hands anywhere else the arrow passed
+    // beside or under the bow and the string ran to nowhere: "arrow hangs off bow", a player's video, 2026-12-22. So
+    // while the string is held one line is made from the hands as they are drawn: from the string hand's fingers over
+    // the bow hand; with the hands close together, where such a line has no steady way, the way the bow looks. The
+    // arrow is laid on it, the string is drawn to its end, the shot leaves along it and the mark is where it ends.
+    struct ArrowLine
+    {
+        V3 rest, way{0, 0, 1}, nock; // where it lies on the bow, its way, its end on the string (world)
+        double side = 0;             // how far the string hand's fingers are from its end (the game's units)
+        uint64_t frame = 0;
+        bool have = false;
+    } g_line;
+    ArrowLine g_shot; // the line at the moment the string was let go
+    bool lineNow() { return g_line.have && g_body.frames - g_line.frame <= 2u && native_vr::settings().bowArrow; }
+    struct Pieces
+    {
+        uint32_t arrow = 0; // the arrow in the hand, while it is (its model)
+        uint64_t arrowAt = 0, arrows = 0, strings = 0, second = 0, lines = 0;
+    } g_pieces;
+    void lineStep(uint32_t matrices)
+    {
+        const Bow &w = g_bow;
+        if (!w.drawing)
+            return void(g_line.have = false);
+        // (tests: SOTC_VR_TEST_REST=<up>,<side>: where the arrow lies on the bow hand, from the middle of the grip)
+        static const std::array<float, 2> at = []
+        {
+            std::array<float, 2> v{0.045f, 0.012f};
+            if (const char *e = std::getenv("SOTC_VR_TEST_REST"))
+                std::sscanf(e, "%f,%f", &v[0], &v[1]);
+            return v;
+        }();
+        const Mat L = loadMat(matrices + 16u * 0x40u), R = loadMat(matrices + 24u * 0x40u);
+        const V3 lx = unit(L.x), ly = unit(L.y), lz = unit(L.z);
+        // (the bow's grip lies 6 cm ahead of the wrist; its limbs stand along the wrist's x, the thumb's end at -x)
+        const V3 rest = L.t - lz * 0.06 - lx * at[0] + ly * at[1];
+        const V3 fingers = R.t - unit(R.x) * 0.009 - unit(R.y) * 0.011 - unit(R.z) * 0.080;
+        const V3 v = rest - fingers, looks = lz * -1.0;
+        const double far = length(v), u = std::clamp((far - 0.08) / 0.14, 0.0, 1.0), share = dot(v, looks) > 0.0 ? u * u * (3.0 - 2.0 * u) : 0.0;
+        V3 way = far > 1e-6 ? looks * (1.0 - share) + v * (share / far) : looks;
+        way = length(way) > 0.2 ? unit(way) : looks;
+        const V3 nock = rest - way * std::max(0.10, dot(v, way));
+        if (!finite(rest) || !finite(way) || !finite(nock))
+            return void(g_line.have = false);
+        g_line = {rest, way, nock, length(nock - fingers), g_body.frames, true};
+        ++g_pieces.lines;
+    }
+    // The pieces the game draws them from, told by the names in their data: 1 an arrow, 2 a half of the string.
+    int bowPiece(uint32_t model)
+    {
+        const uint32_t head = raw32(model), data = inRam(head, 40u) ? raw32(head + 32u) : 0u;
+        if (!inRam(data, 0x180u))
+            return 0;
+        const char *name = reinterpret_cast<const char *>(g_ram + ((data + 0x80u) & 0x1FFFFFFu));
+        return std::memcmp(name, "arrow\0arrow", 12) == 0 ? 1 : std::memcmp(name, "bow_ref01\0bow_line", 18) == 0 ? 2 : 0;
+    }
+    constexpr double kStringLong = 0.524; // a half of the string, from the bow's tip (its origin) along its -z
+    void layPiece(int piece, uint32_t model, uint32_t matrix, const Player &p)
+    {
+        if (!lineNow())
+            return;
+        Mat M = loadMat(matrix);
+        const double lx = length(M.x), ly = length(M.y);
+        static const bool each = std::getenv("SOTC_VR_TEST_MARK") != nullptr;
+        if (each && g_body.frames % 30u == 0u)
+            std::fprintf(stderr, "[vr-piece] game frame %llu: %s %08x: %.3f from the arrow's rest, %.3f from its end, %.3f from the string wrist; its axes %.3f %.3f %.3f long; its far end %.3f from the arrow's end\n",
+                         static_cast<unsigned long long>(g_body.frames), piece == 1 ? "arrow" : "string", model, length(M.t - g_line.rest), length(M.t - g_line.nock), length(M.t - bonePos(p.matrices, 24u)), lx, ly, length(M.z),
+                         length(M.t - M.z * kStringLong - g_line.nock));
+        if (!finite(M.t) || !(lx > 0.1) || !(ly > 0.1))
+            return;
+        const double hand = dot(cross(M.x, M.y), M.z) >= 0.0 ? 1.0 : -1.0;
+        V3 z, keep = M.y;
+        if (piece == 1)
+        {
+            // (the one in the hand, not one in the quiver or in flight; once laid it is known by its model)
+            if (!(model == g_pieces.arrow && g_body.frames - g_pieces.arrowAt <= 2u) && length(M.t - bonePos(p.matrices, 24u)) > 0.16)
+                return;
+            if (g_pieces.arrowAt == g_body.frames && model != g_pieces.arrow)
+                return void(++g_pieces.second); // (never two)
+            g_pieces.arrow = model, g_pieces.arrowAt = g_body.frames, ++g_pieces.arrows;
+            z = g_line.way * (-length(M.z)), M.t = g_line.nock;
+        }
+        else
+        {
+            if (length(M.t - g_line.rest) > 1.2)
+                return;
+            z = (M.t - g_line.nock) * (1.0 / kStringLong), ++g_pieces.strings;
+        }
+        const V3 zu = unit(z);
+        V3 y = keep - zu * dot(keep, zu);
+        if (length(y) < 0.05 * ly)
+            y = M.x - zu * dot(M.x, zu);
+        y = unit(y);
+        const double thin = piece == 2 && lx > 0.75 ? 0.5 : 1.0; // (made to be seen from behind his back; a hand's breadth from the eye it was a white bar)
+        M.y = y * (ly * thin), M.x = cross(y, zu) * (hand * lx * thin), M.z = z;
+        storeMat(matrix, M);
+        if (each && piece == 2) // (tests: marks 0-1 one half's ends, 2-3 the other's, 4 the arrow's rest, for the eye dumps' log)
+        {
+            static float marks[5][3];
+            static uint32_t first = 0;
+            if (first == 0u)
+                first = model;
+            const V3 o = playOrigin(p), pts[3] = {M.t, M.t - M.z * kStringLong, g_line.rest};
+            for (int i = 0; i < 3; ++i)
+            {
+                const V3 q = (pts[i] - o) * native_vr::worldScale();
+                float *m = marks[i == 2 ? 4 : (model == first ? 0 : 2) + i];
+                m[0] = static_cast<float>(dot(q, right(g_body.fwd))), m[1] = static_cast<float>(dot(q, kUp)), m[2] = static_cast<float>(-dot(q, g_body.fwd));
+            }
+            native_vr::setDebugMarks(&marks[0][0], 5);
+        }
+    }
     void bowProbe(const char *when);
     void swordRest()
     {
@@ -1718,6 +2177,32 @@ namespace
         x = static_cast<float>(sx / size), f = static_cast<float>(sf / size);
         return true;
     }
+    // STICK_BODY: holding on - fur, a wall, a ledge's edge - the game reads its stick by the surface he holds and not by
+    // its camera: forward is up him, back is off the surface, the sides are his. Measured 2026-12-22 with the camera at
+    // several places: hanging from the edge (runs sa*, sb*) forward pulls him over, the sides hop along it and he is
+    // on it again, back leaps him off it; on the grass wall (ga*, gc*) forward leaps him up it, back off it. Until
+    // then the mod turned these sticks by the camera and the head: a look away from a ledge, with the camera along it,
+    // reached the game as a hop along it (a player's clip at the third colossus: four tries, back on the ledge each time).
+    // The leap's own first frames (9a48, gathered from an edge) are not of the holding modes: they go on with it.
+    bool g_stickBody = false;
+    void stickBodyStep(const Player &p, double dt)
+    {
+        static double since = 9.0;
+        const uint32_t mode = p.ok ? raw32(p.object + 0x7E0u) : 0u;
+        const bool on = p.ok && g_body.first && holdMode(mode) && !swimMode(mode);
+        since = on ? 0.0 : since + dt;
+        g_stickBody = native_vr::settings().stickBody && (on || (p.ok && g_body.first && mode == 0x018D9A48u && since < 1.5));
+        native_vr::setStickBody(g_stickBody);
+    }
+    // A way in the world as that stick: over the surface by his own axes (X his right, Z up him).
+    bool wayToBodyStick(V3 way, V3 X, V3 Z, float &x, float &f)
+    {
+        const double sx = dot(way, X), sf = dot(way, Z), size = std::hypot(sx, sf);
+        if (!(size > 1e-4))
+            return false;
+        x = static_cast<float>(sx / size), f = static_cast<float>(sf / size);
+        return true;
+    }
     // JUMP_GAZE: "make me jump where the headset's looking so any ledge i'm looking at, not the joystick" (the player,
     // 2026-12-20). What the game does with Triangle, measured (runs lg-jump*, fur-jump*): hanging from a ledge's edge
     // it pulls him over, whatever the stick; holding fur it leaps him 0.86 units up with the stick toward the surface,
@@ -1761,10 +2246,31 @@ namespace
             a.have = true, a.what = "nowhere: straight up", a.up = std::asin(std::clamp(g.y, -1.0, 1.0)) * 180.0 / kPi;
             a.headLeft = headYawOf(hq) * 180.0 / kPi;
             if (static const bool dbg = std::getenv("SOTC_VR_TEST_JUMP_LOG") != nullptr; dbg && b.frames % 30u == 0u && rootAxes(p.object, X, Y, Z))
-                std::fprintf(stderr, "[vr-jumpdbg] %llu mode %04x: compass (atan2 x z, deg) of the play space's forward %.0f, the gaze %.0f, his root's X %.0f Y %.0f Z %.0f; Y's rise %.2f, the camera's forward %.0f\n",
+                std::fprintf(stderr, "[vr-jumpdbg] %llu mode %04x: compass (atan2 x z, deg) of the play space's forward %.0f, the gaze %.0f, his root's X %.0f Y %.0f Z %.0f; Y's rise %.2f, the camera's forward %.0f; his root %.2f %.2f %.2f\n",
                              static_cast<unsigned long long>(b.frames), a.mode & 0xFFFFu, std::atan2(b.fwd.x, b.fwd.z) * 180.0 / kPi, std::atan2(g.x, g.z) * 180.0 / kPi, std::atan2(X.x, X.z) * 180.0 / kPi,
-                             std::atan2(Y.x, Y.z) * 180.0 / kPi, std::atan2(Z.x, Z.z) * 180.0 / kPi, Y.y, std::atan2(b.camF.x, b.camF.z) * 180.0 / kPi);
-            if (holdMode(a.mode) && rootAxes(p.object, X, Y, Z) && length(level(Y)) > 0.5)
+                             std::atan2(Y.x, Y.z) * 180.0 / kPi, std::atan2(Z.x, Z.z) * 180.0 / kPi, Y.y, std::atan2(b.camF.x, b.camF.z) * 180.0 / kPi, p.root.x, p.root.y, p.root.z);
+            const bool heldAxes = holdMode(a.mode) && !swimMode(a.mode) && rootAxes(p.object, X, Y, Z);
+            if (heldAxes && g_stickBody)
+            {
+                // (by the surface he holds: away from it and to its sides by the head's look laid flat, or on a surface
+                // that lies nearly flat by his own right side only; all else is up him)
+                const V3 out = level(Y), along = length(out) > 0.5 && std::fabs(Y.y) < 0.95 ? V3{-out.z, 0, out.x} : level(X);
+                const bool edge = a.mode >= 0x018D9F88u, wall = length(out) > 0.5 && std::fabs(Y.y) < 0.95;
+                const double side = dot(g, along), off = wall ? dot(g, out) : 0.0;
+                if (wall && length(level(g)) > 0.5)
+                    a.surfLeft = leftOf(level(g), out * -1.0) * 180.0 / kPi;
+                a.have = true, a.x = 0.0f, a.f = 1.0f, a.what = "up him";
+                if (edge && g_overUp > 0.0)
+                    a.over = true, a.f = 0.0f, a.what = "nowhere, he pulls over the edge (the hands pushed down on it)";
+                // (from an edge any look past the wall's own line is away: 107 degrees from the wall)
+                else if (off > (edge ? 0.30 : 0.5))
+                    a.f = -1.0f, a.what = "off the surface";
+                else if (std::fabs(side) > 0.92)
+                    a.x = dot(along, X) * side > 0.0 ? 1.0f : -1.0f, a.f = 0.0f, a.what = "to the side he looks";
+                else if (edge)
+                    a.over = true, a.f = 0.0f, a.what = "nowhere, he pulls over the edge (he looks toward the wall)";
+            }
+            else if (heldAxes && length(level(Y)) > 0.5)
             {
                 const V3 out = level(Y), along = V3{-out.z, 0, out.x};
                 const double side = dot(g, along);
@@ -1818,7 +2324,14 @@ namespace
                 std::fprintf(stderr, "[vr-jumpdbg] %llu   -> head %.0f left, surface %.0f left of the gaze: %s (%.2f right %.2f forward)\n", static_cast<unsigned long long>(b.frames), a.headLeft,
                              a.surfLeft, a.what, a.x, a.f);
         }
-        native_vr::jumpStick(a.have, a.x, a.f, a.lead);
+        // (tests, SOTC_VR_TEST_JUMP_STICK=<right>,<forward>: the jump's stick is this)
+        if (static const char *js = std::getenv("SOTC_VR_TEST_JUMP_STICK"); js && *js && std::strchr(js, ','))
+            a.have = true, a.over = false, a.x = static_cast<float>(std::atof(js)), a.f = static_cast<float>(std::atof(std::strchr(js, ',') + 1));
+        // (an aim taken on foot is by the head, one taken holding on by the surface: neither is any use past the change)
+        static bool byBody = false;
+        if (kept <= 0.0)
+            byBody = g_stickBody;
+        native_vr::jumpStick(a.have && byBody == g_stickBody, a.x, a.f, a.lead);
         static bool was = false;
         static uint64_t n = 0;
         if (down != was)
@@ -1876,7 +2389,8 @@ namespace
         // (holding on, and for a second after: no weapon from a holster - a hand reaching down by the hip to grab is a grab)
         static double heldAgo = 9.0;
         heldAgo = holdMode(mode) ? 0.0 : heldAgo + dt; // (the game's holding modes only: a squeeze reached out on foot is not holding on)
-        native_vr::holdingOn(heldAgo < 1.0);
+        // (and while he stands on a colossus: a squeeze there is a grab, CLIMB_BOSS)
+        native_vr::holdingOn(heldAgo < 1.0 || (native_vr::settings().climbBoss && native_vr::settings().climbHands && onColossus(b.frames)));
         const bool down = native_vr::jumpDown();
         static bool was = false;
         static double waiting = 0;
@@ -1998,7 +2512,8 @@ namespace
         float hp[3], hq[4];
         // (the game's camera is turned after the head on foot only: while he holds on the camera is the game's own,
         // and a push that it did not answer turned the stick's sense over and over - he came off 7 times in run t-climb)
-        native_vr::camFollowOk(p.ok && !holdMode(raw32(p.object + 0x7E0u)));
+        static const bool followHeld = std::getenv("SOTC_VR_TEST_CAM_HELD") != nullptr; // (tests: the game's camera turned while he holds on too)
+        native_vr::camFollowOk(p.ok && (followHeld || !holdMode(raw32(p.object + 0x7E0u)) || swimMode(raw32(p.object + 0x7E0u))));
         native_vr::camSenseOk(p.ok && (raw32(p.object + 0x7E0u) == 0x018D99D0u || raw32(p.object + 0x7E0u) == 0x018D99E8u));
         if (!s.climbHands || !p.ok || !native_vr::headPose(hp, hq))
         {
@@ -2013,7 +2528,7 @@ namespace
         {
             // (and through the air after a hold - a jump to the next one, a drop: his body comes back into the picture
             // 0.4 s after he has landed, not in mid-air under the player)
-            const bool air = mode == 0x018D9BF8u || mode == 0x018D9C10u || mode == 0x018D9C58u || mode == 0x018D9C88u || mode == 0x018D9CB8u;
+            const bool air = airMode(mode);
             g_holdsFor = hangs && s.climbPhysical ? 0.4 : air && g_holdsFor > 0.0 ? g_holdsFor : std::max(0.0, g_holdsFor - dt);
         }
         V3 at[2];
@@ -2031,30 +2546,53 @@ namespace
                 recentresSeen = n, c.anchor[0] = at[0], c.anchor[1] = at[1];
             // (a new squeeze; or one held from the ground - where it was refused - once he is in the air: squeezing
             // first and jumping after is how the grab was made before, and R1 in the air cannot crouch him)
-            const bool airNow = mode == 0x018D9BF8u;
+            // (every way of being in the air since 2026-12-21, falls too: squeezes made falling off a colossus were refused)
+            // (9e68, R1's reach in the air with nothing caught, is the air too and no hold: it goes on to the crouch, 9d90, when he lands)
+            const bool reach = mode == 0x018D9E68u, airNow = airMode(mode) || reach, caught = hangs && !reach;
             c.air = airNow;
+            vr_reach::Rule rule;
+            rule.up = s.climbReachUp, rule.out = s.climbReachOut, rule.low = s.climbLow, rule.front = s.climbFront, rule.boss = s.climbBoss;
+            if (raw32(kSelectWeapon) == 4u)
+                rule.front = 0.0f; // (with the bow out, hands before the chest are holding and drawing it)
+            vr_reach::State state;
+            state.hangs = caught, state.air = airNow, state.boss = onColossus(b.frames), state.stands = standMode(mode);
+            // (landed without a catch: a hold taken only because he was in the air is no crouch or roll on the ground,
+            // unless the hand is where it would take hold there too)
+            // (a tenth of a second's grace: a catch can come through another mode, 9c28, for a frame)
+            c.landed[h] = airNow ? 0.0 : c.landed[h] + dt;
+            if (c.grab[h] && c.byAir[h] && (caught || c.landed[h] > 0.10))
+            {
+                const V3 rel{at[h].x - hp[0], at[h].y - hp[1], at[h].z - hp[2]};
+                if (vr_reach::takesHold(state, static_cast<float>(rel.y), static_cast<float>(std::sqrt(rel.x * rel.x + rel.z * rel.z)), native_vr::handOverFloor(h), rule) == vr_reach::kRefused)
+                    c.grab[h] = false, c.kept[h] = false, c.keptFor[h] = 0.0, ++c.airDropped;
+                c.byAir[h] = false;
+            }
             if (squeezed && !c.grab[h] && (!c.was[h] || airNow))
             {
                 const V3 rel{at[h].x - hp[0], at[h].y - hp[1], at[h].z - hp[2]};
                 const double out = std::sqrt(rel.x * rel.x + rel.z * rel.z);
                 // (a hand counts as reached out from 0.20 m under the eyes up, or 0.45 m out from the head's line; in
                 // the air - a jump at a ledge or the colossus - any squeeze takes hold)
-                const bool air = airNow;
-                if (hangs || air || rel.y > s.climbReachUp || out > s.climbReachOut)
+                const float overFloor = native_vr::handOverFloor(h);
+                const vr_reach::Why why = vr_reach::takesHold(state, static_cast<float>(rel.y), static_cast<float>(out), overFloor, rule);
+                c.lowGrabs += why == vr_reach::kDown ? 1u : 0u, c.frontGrabs += why == vr_reach::kFront ? 1u : 0u, c.bossGrabs += why == vr_reach::kBoss ? 1u : 0u;
+                if (why != vr_reach::kRefused)
                 {
-                    c.grab[h] = true, c.anchor[h] = at[h], ++c.grabs;
+                    c.grab[h] = true, c.byAir[h] = why == vr_reach::kAir, c.anchor[h] = at[h], ++c.grabs;
                     native_vr::pulse(h, 0.35f, 0.03);
-                    if (c.told < 300u && ++c.told)
-                        std::fprintf(stderr, "[vr-climb] game frame %llu: the %s hand takes hold (%.2f %.2f %.2f from the head, %.2f out; %s): R1\n", static_cast<unsigned long long>(b.frames),
-                                     h ? "right" : "left", rel.x, rel.y, rel.z, out, hangs ? "he hangs" : air ? "in the air" : "reached out");
+                    if (c.told < 1500u && ++c.told)
+                        std::fprintf(stderr, "[vr-climb] game frame %llu: the %s hand takes hold (%.2f %.2f %.2f from the head, %.2f out, %.2f m over the floor; %s; control mode %04x%s): R1\n",
+                                     static_cast<unsigned long long>(b.frames), h ? "right" : "left", rel.x, rel.y, rel.z, out, overFloor, vr_reach::name(why), mode & 0xFFFFu,
+                                     state.boss ? ", on a colossus" : "");
                 }
                 else
                 {
                     ++c.refused;
-                    if (c.told < 300u && ++c.told)
-                        std::fprintf(stderr, "[vr-climb] game frame %llu: a squeeze of the %s grip refused: the hand is at rest by the body (%.2f %.2f %.2f from the head, %.2f out; it takes "
-                                             "hold from %.2f up or %.2f out, or in the air)\n",
-                                     static_cast<unsigned long long>(b.frames), h ? "right" : "left", rel.x, rel.y, rel.z, out, s.climbReachUp, s.climbReachOut);
+                    if (c.told < 1500u && ++c.told)
+                        std::fprintf(stderr, "[vr-climb] game frame %llu: a squeeze of the %s grip refused: the hand is at rest by the body (%.2f %.2f %.2f from the head, %.2f out, %.2f m over "
+                                             "the floor (-1: not known); control mode %04x%s; it takes hold from %.2f up or %.2f out, under %.2f over the floor, before the chest standing, in the air or on a colossus)\n",
+                                     static_cast<unsigned long long>(b.frames), h ? "right" : "left", rel.x, rel.y, rel.z, out, overFloor, mode & 0xFFFFu,
+                                     state.boss ? ", on a colossus" : "", s.climbReachUp, s.climbReachOut, s.climbLow);
                 }
             }
             // Hand over hand (CLIMB_SWAP): a hand that lets go while he hangs, the other not holding yet, keeps its hold
@@ -2077,7 +2615,7 @@ namespace
                     if (c.kept[h])
                     {
                         ++(alone ? c.swapsLost : c.swapsTaken);
-                        if (c.told < 300u && ++c.told)
+                        if (c.told < 1500u && ++c.told)
                             std::fprintf(stderr, "[vr-climb] game frame %llu: the %s hand had let go %.2f s before: %s\n", static_cast<unsigned long long>(b.frames), h ? "right" : "left",
                                          c.keptFor[h], alone ? "no hand closed in time, he lets go" : "the other hand has closed, he holds on");
                     }
@@ -2088,6 +2626,84 @@ namespace
         }
         const bool any = c.grab[0] || c.grab[1];
         g_holdClimb = any ? native_vr::kR1 : 0u;
+        {
+            // B while a hand is closed on the ground. The game takes no jump while R1 crouches him: the press starts a slow
+            // way of standing up (about 70 ticks) that takes nothing, and with R1 still held he crouches again. Let go of
+            // R1 without it and he takes a jump 24 ticks after he stands [runs rj1, rj2, bk1 to bk4, 2026-12-21]. So
+            // while a hand holds on the ground B is kept from the game; a press lets the hands' R1 go, B is pressed for
+            // him once he can take it, and R1 comes back in the air (squeezing first and jumping after is a grab).
+            static int phase = 0; // 1 waiting to press B, 2 pressed: waiting for the air
+            static double t = 0, up = 0;
+            static bool was = false, crouched = false;
+            static uint64_t n = 0, took = 0;
+            const bool down = native_vr::jumpAsked(), airNow = airMode(mode), ground = any && !hangs && !airNow && (standMode(mode) || mode == 0x018D99E8u);
+            if (phase == 0 && down && !was && ground)
+                phase = 1, t = up = 0, crouched = mode == 0x018D9D90u, ++n;
+            else if (phase != 0)
+            {
+                t += dt;
+                crouched = crouched || mode == 0x018D9D90u;
+                up = mode == 0x018D9D90u ? 0.0 : up + dt;
+                if (airNow || hangs || t > (phase == 1 ? 1.5 : 1.0))
+                {
+                    took += airNow || hangs ? 1u : 0u;
+                    if (n <= 200u)
+                        std::fprintf(stderr, "[vr-jump] game frame %llu: B with a hand closed on the ground: %s (control mode %04x; %llu such, %llu got him off the ground)\n",
+                                     static_cast<unsigned long long>(b.frames), airNow || hangs ? "he is off the ground, the grab is back" : "no jump came", mode & 0xFFFFu,
+                                     static_cast<unsigned long long>(n), static_cast<unsigned long long>(took));
+                    phase = 0;
+                }
+                else if (phase == 1 && up >= (crouched ? 0.42 : 0.10))
+                    native_vr::pressButtons(native_vr::kTriangle, 0.25), phase = 2, t = 0;
+            }
+            was = down;
+            native_vr::blockJump(phase != 0 || ground);
+            if (phase != 0)
+                g_holdClimb = 0u;
+            // EARLY_CATCH (vr_reach.h): the hold caught at the touch for a hand that closes a moment late
+            static vr_reach::Early early;
+            static bool downWas = false, caughtWas = false;
+            static uint64_t jumps = 0, caughtN = 0, taken = 0, told = 0;
+            static const bool always = std::getenv("SOTC_VR_TEST_EARLY") != nullptr; // (tests: every fall counts as a jump at a colossus)
+            bool raised = false;
+            for (int h = 0; h < 2; ++h)
+                raised = raised || (tracked[h] && at[h].y - hp[1] > 0.0 && std::hypot(at[h].x - hp[0], at[h].z - hp[2]) > 0.22);
+            const bool onFoot = standMode(mode) || mode == 0x018D99E8u, pressed = down && !downWas && onFoot && !onColossus(b.frames);
+            downWas = down;
+            static bool wasHang = false;
+            static bool wasFoot = false;
+            const bool fell = always && !hangs && (wasHang || (wasFoot && mode == 0x018D9BF8u));
+            wasHang = hangs, wasFoot = onFoot;
+            if ((pressed || fell) && ++jumps <= 200u)
+                std::fprintf(stderr, "[vr-early] game frame %llu: B on foot (control mode %04x): the colossus's nearest bone is %.1f away (15 is near), a hand up %d, its bone list %08x\n",
+                             static_cast<unsigned long long>(b.frames), mode & 0xFFFFu, std::min(colossusFar(p), 9999.0), raised ? 1 : 0, g_bossNow());
+            if (fell)
+                early = vr_reach::Early{}, early.armed = true;
+            const bool wants = vr_reach::early(early, pressed, mode == 0x018D9BF8u || mode == 0x018D9C58u || mode == 0x018D9E68u, hangs && mode != 0x018D9E68u, raised && g_holdBow == 0u && (always || nearColossus(p)), any && !c.kept[0] && !c.kept[1], dt, s.earlyCatch);
+            {
+                static bool upWas = false;
+                if (early.down && !upWas && !early.caught && told <= 100u)
+                    std::fprintf(stderr, "[vr-early] game frame %llu: a jump%s, a colossus %s, a hand up: R1 is down for the touch (control mode %04x)\n", static_cast<unsigned long long>(b.frames),
+                                 fell ? " (a test's)" : " by B", nearColossus(p) ? "near" : "NOT near", mode & 0xFFFFu);
+                upWas = early.down;
+                static uint32_t modeWas = 0;
+                if ((mode == 0x018D9BE0u && modeWas != mode) || (early.caught && !caughtWas))
+                    native_vr::testTouch();
+                modeWas = mode;
+            }
+            if (early.caught && !caughtWas && ++caughtN && ++told <= 100u)
+                std::fprintf(stderr, "[vr-early] game frame %llu: he caught hold with no hand closed yet (control mode %04x): held %.2f s for one\n", static_cast<unsigned long long>(b.frames), mode & 0xFFFFu, s.earlyCatch);
+            if (caughtWas && !early.caught)
+            {
+                taken += any ? 1u : 0u;
+                if (told <= 100u)
+                    std::fprintf(stderr, "[vr-early] game frame %llu: %s (%llu jumps on foot, %llu caught early, %llu of them then held by a hand)\n", static_cast<unsigned long long>(b.frames),
+                                 any ? "a hand has closed: he holds" : "no hand closed: let go", static_cast<unsigned long long>(jumps), static_cast<unsigned long long>(caughtN), static_cast<unsigned long long>(taken));
+            }
+            caughtWas = early.caught;
+            if (wants && phase == 0)
+                g_holdClimb = native_vr::kR1;
+        }
         applyHold();
         if (hangs && !c.hanging)
         {
@@ -2096,13 +2712,13 @@ namespace
             for (int h = 0; h < 2; ++h)
                 if (c.grab[h])
                     c.anchor[h] = at[h], native_vr::pulse(h, 0.8f, 0.06);
-            if (c.told < 300u && ++c.told)
+            if (c.told < 1500u && ++c.told)
                 std::fprintf(stderr, "[vr-climb] game frame %llu: he has hold (control mode %08x)\n", static_cast<unsigned long long>(b.frames), mode);
         }
         if (!hangs && c.hanging)
         {
             ++c.lost;
-            if (c.told < 300u && ++c.told)
+            if (c.told < 1500u && ++c.told)
                 std::fprintf(stderr, "[vr-climb] game frame %llu: he hangs no more (control mode %08x; a hand %s; grip gauge %.1f; the view %.2f m from its place on his body)\n",
                              static_cast<unsigned long long>(b.frames), mode, any ? "still holds" : "let go", real(0x011E3EE0u), length(g_slide.owed) * native_vr::worldScale());
         }
@@ -2134,7 +2750,7 @@ namespace
                 // was reached for, and the hand was no longer where it was aimed. His body is drawn under the view
                 // meanwhile, CLIMB_BODY.)
                 static const double airFor = std::getenv("SOTC_VR_OWED_AIR") ? std::atof(std::getenv("SOTC_VR_OWED_AIR")) : 0.45;
-                const bool inAir = mode == 0x018D9BF8u || mode == 0x018D9C10u || mode == 0x018D9C58u || mode == 0x018D9C88u || mode == 0x018D9CB8u;
+                const bool inAir = airMode(mode);
                 sl.owed = sl.owed * std::exp(-dt / (inAir && airFor > 0.0 ? airFor : 0.08));
                 if (length(sl.owed) < 0.002)
                     sl.owed = V3{};
@@ -2148,7 +2764,7 @@ namespace
             // (Until 2026-12-20 the rise was sent as "forward for the head": right with the head square to the wall,
             // and with the head turned 75 degrees along it "up" reached the game as "along the wall" - hanging from a
             // ledge he then never climbed over, runs ledge5, lg0. SOTC_VR_TEST_STICK_UP_OLD=1: so again.)
-            const auto stickFor = [&](V3 way, float &x, float &f) { wayToStick(way, axes, Y, headYawOf(hq), x, f); };
+            const auto stickFor = [&](V3 way, float &x, float &f) { g_stickBody && axes ? wayToBodyStick(way, X, Z, x, f) : wayToStick(way, axes, Y, headYawOf(hq), x, f); };
             // On fur at rest the game slides him only while its stick is pushed: it is pushed while his body is short of
             // the view over the surface (and a moment after), toward the view. Its size is not his speed: the slide is
             // handed what he is short (slideHook). With the hands still on their holds the stick is at rest.
@@ -2157,6 +2773,8 @@ namespace
             // hands held still. A real pull is 5 cm within a frame or two.)
             static V3 slow;
             slow = tied && rest ? slow + (flat - slow) * (1.0 - std::exp(-dt / 0.10)) : V3{};
+            if (g_shakeDue && tied && rest)
+                slow = flat, sl.hold = std::max(sl.hold, 0.08), g_shakeDue = false; // (SHAKE_PULL: at once, the calm may be a few frames long)
             // (and wider still: on a walking colossus the game itself sways his grip point over the skin, 5 to 12 cm
             // either way within a quarter second with the stick at rest, run x6 - his s,t change with nothing sent.
             // The view does not wait for any of this: it hangs from the hands. Only his body, which the arms-only
@@ -2239,6 +2857,20 @@ namespace
             }
             else if (!(tied && hangs))
                 tw.side = 0, tw.over = false;
+            // (tests, SOTC_VR_TEST_SEEK=<bone>: on foot and in the air the stick goes at that bone of the colossus; -1: the nearest)
+            if (static const char *seek = std::getenv("SOTC_VR_TEST_SEEK"); seek && !hangs && inRam(g_bossNow(), 0xA00u))
+            {
+                const uint32_t matrices = raw32(g_bossNow() + kPlayerMatrices);
+                const auto place = [&](int i) { return loadMat(matrices + static_cast<uint32_t>(i) * 0x40u).t; };
+                int bone = std::max(0, std::atoi(seek));
+                for (int i = 0; std::atoi(seek) < 0 && i < 40; ++i)
+                    if (length(place(i) - p.root) < length(place(bone) - p.root))
+                        bone = i;
+                wayToStick(level(place(bone) - p.root), false, V3{}, headYawOf(hq), sx, sf);
+                if (b.frames % 30u == 0u)
+                    std::fprintf(stderr, "[vr-seek] game frame %llu: bone %d is %.1f away, %.1f up; mode %04x\n", static_cast<unsigned long long>(b.frames), bone,
+                                 length(place(bone) - p.root), place(bone).y - p.root.y, mode & 0xFFFFu);
+            }
             native_vr::climbStick(sx, sf);
             c.pull = V3{};
             if (hangs && !sl.startHave)
@@ -2270,13 +2902,13 @@ namespace
             c.lastMode = mode, c.lastRoot = p.root, c.haveLast = true;
             return;
         }
-        g_slide.on = false, g_slide.owed = V3{};
+        g_slide.on = false, g_slide.owed = swimMode(mode) ? g_slide.owed * std::exp(-dt / 0.08) : V3{};
         // (the game climbs him while he hangs at rest - its mode stays 018d9eb0 as he goes - and not while the colossus
         // shakes him or the sword is back)
         const bool moving = hangs && mode != 0x018D9F40u && mode != 0x018D9F58u && mode != 0x018D9EF8u && mode != 0x018D9F10u;
         V3 e{};
         int n = 0;
-        if (hangs)
+        if (hangs && !swimMode(mode))
             for (int h = 0; h < 2; ++h)
                 if (c.grab[h] && tracked[h])
                 {
@@ -2311,7 +2943,16 @@ namespace
         {
             const double yaw = headYawOf(hq), cy = std::cos(yaw), sy = std::sin(yaw);
             const double k = std::min(1.0, (size - dead) / std::max(0.01, static_cast<double>(s.climbPull) - dead)) / size;
-            const double x = (e.x * cy - e.z * sy) * k, f = (-e.x * sy - e.z * cy + e.y) * k;
+            double x = (e.x * cy - e.z * sy) * k, f = (-e.x * sy - e.z * cy + e.y) * k;
+            if (V3 X, Y, Z; g_stickBody && rootAxes(p.object, X, Y, Z))
+            {
+                // (by his own axes, the pull's size kept; a pull toward the body goes up him, as before)
+                const float pv[3] = {static_cast<float>(e.x), static_cast<float>(e.y), static_cast<float>(e.z)};
+                const V3 w = playToWorld(pv);
+                const double n1 = length(w);
+                if (n1 > 1e-6)
+                    x = dot(w, X) / n1 * size * k, f = lockedLedge ? 0.0 : (dot(w, Z) - dot(w, Y)) / n1 * size * k;
+            }
             native_vr::climbStick(static_cast<float>(std::clamp(x, -1.0, 1.0)), static_cast<float>(std::clamp(f, -1.0, 1.0)));
             ++c.pulling, c.pulled += size * dt;
             // (the count of results: where he went while the stick was pushed, against where it was pushed)
@@ -2343,10 +2984,11 @@ namespace
         if (hangs)
             ++c.frames;
         if (hangs && c.frames % 600u == 0u)
-            std::fprintf(stderr, "[vr-climb] so far: he hung for %llu frames, took hold %llu times (%llu squeezes at rest refused), caught %llu, came off %llu; a pull pushed the stick for %llu frames "
+            std::fprintf(stderr, "[vr-climb] so far: he hung for %llu frames, took hold %llu times (%llu of them reached down to the floor, %llu before the chest, %llu standing on a colossus; %llu squeezes at rest refused, %llu let go on landing), caught %llu, came off %llu; a pull pushed the stick for %llu frames "
                                  "(%llu of them not shaken): pushed in all %.0f right, %.0f up or forward; meanwhile he went %.2f right, %.2f up, %.2f forward (the colossus's own moving included); "
                                  "the game began %llu climbing moves, %llu with a pull on the stick, %llu with the player's own stick\n",
-                         static_cast<unsigned long long>(c.frames), static_cast<unsigned long long>(c.grabs), static_cast<unsigned long long>(c.refused), static_cast<unsigned long long>(c.caught),
+                         static_cast<unsigned long long>(c.frames), static_cast<unsigned long long>(c.grabs), static_cast<unsigned long long>(c.lowGrabs), static_cast<unsigned long long>(c.frontGrabs), static_cast<unsigned long long>(c.bossGrabs),
+                         static_cast<unsigned long long>(c.refused), static_cast<unsigned long long>(c.airDropped), static_cast<unsigned long long>(c.caught),
                          static_cast<unsigned long long>(c.lost), static_cast<unsigned long long>(c.pulling), static_cast<unsigned long long>(c.moved), c.stickX, c.stickF, c.wentR, c.wentU, c.wentF,
                          static_cast<unsigned long long>(c.moves), static_cast<unsigned long long>(c.movesPull), static_cast<unsigned long long>(c.movesStick));
     }
@@ -2396,6 +3038,9 @@ namespace
         const auto back = [&](V3 a) { return a.x * sn + a.z * c; };
         const uint64_t tick = ps2_stats::vblanks.load(std::memory_order_relaxed);
         const bool swordOut = raw32(kSelectWeapon) == 1u && g_weapons.want == 0u;
+        // TORCH_WAVE: the eleventh colossus's stick in his hand is swung as the sword is, by as fast a move (a swing holds him
+        // up for about a second: not to be had by accident). Never raised or stabbed with: Circle and the stab's Square stay the sword's.
+        const bool stick = s.torchWave && raw32(kSelectWeapon) == 9u && g_weapons.want == 0u;
         // (and 0.6 s after a recentre: the hands' poses jump with the play space, which read as a swing - a sword
         // swing 0.1 s after each of the headset's recentres in the session of 2026-12-19)
         static unsigned recentresSeen = 0;
@@ -2415,13 +3060,20 @@ namespace
         if (s.raise)
         {
             // (not in the 0.7 s after a swing: a cut that ends high with the hand at rest is not a raise)
-            const bool can = swordOut && !gripL && !gripR && !drawn && (w.raised || now >= w.lockUntil + 0.3);
+            // (nor crouched: a hand held up there is the stab's)
+            const uint32_t him = raw32(kPlayerPointer);
+            const bool kneels = inRam(him, 0xA00u) && ((s.stabCrouch && kneelMode(raw32(him + 0x7E0u))) || (s.stabFlat && flatMode(raw32(him + 0x7E0u))));
+            const bool can = swordOut && !gripL && !gripR && !drawn && !kneels && (w.raised || now >= w.lockUntil + 0.3);
             if (!w.raised)
             {
                 // (over the eyes' height: a sword held before the face to look at it is not a raise)
                 const bool up = can && !zone && hand.y > 0.05 && back(hand) < 0.0 && handSpeed < 0.8;
                 w.raiseRest = up ? w.raiseRest + dt : 0.0;
-                if (w.raiseRest >= 0.25)
+                // (standing on a colossus a hand held up is mostly a hand about to grab: it is a raise only after 0.8 s.
+                // In a player's log of 2026-12-21 four grabs there were begun just after "the sword is raised", and the
+                // game took none of them: with the sword up it takes no R1, and for 0.4 s after [proven, run rc5])
+                const double rest = onColossus(b.frames) ? 0.8 : 0.25;
+                if (w.raiseRest >= rest)
                 {
                     w.raised = true, w.raiseOff = 0, ++w.raises;
                     native_vr::pulse(1, 0.3f, 0.04);
@@ -2432,7 +3084,7 @@ namespace
             {
                 const bool keep = can && hand.y > -0.12 && back(hand) < 0.08;
                 w.raiseOff = keep ? 0.0 : w.raiseOff + dt;
-                if (w.raiseOff >= 0.15)
+                if (w.raiseOff >= 0.15 || gripL || gripR) // (a squeeze is a grab: the sword comes down at once for it)
                 {
                     w.raised = false, w.raiseRest = 0, w.raiseEnded = now;
                     say("the sword is lowered: Circle let go");
@@ -2454,8 +3106,17 @@ namespace
         // (Runs sb1: 5 stabs of 5 this way; the build before it counted presses, and after the first shake a raise
         // struck and a plunge drew back.)
         {
+            static const bool eager = !(std::getenv("SOTC_VR_STAB_EAGER") && std::getenv("SOTC_VR_STAB_EAGER")[0] == '0'); // (0: the plunge and the stab owed as before 2026-12-24)
             const uint32_t object = raw32(kPlayerPointer), mode = inRam(object, 0xA00u) ? raw32(object + 0x7E0u) : 0u;
-            const bool hangs = holdMode(mode), back = mode == 0x018D9EF8u, rest = mode == 0x018D9EB0u;
+            // (STAB_CROUCH: crouched, on the ground or on a colossus's back, the game's stab is the same two presses: 9d90
+            // crouched at rest, 9da8 the sword back, 9dc0 the strike, and he stays down [proven, runs cr1, cr2])
+            const bool kneels = s.stabCrouch && kneelMode(mode);
+            // (STAB_FLAT, from a player's log of the eighth colossus, 2026-12-24: on its belly he held on for 5411 frames in "clinging 1",
+            // where no move of the hand was looked at, and for 1966 in "clinging 2", where the stabs were made: "you have to be in a
+            // specific, perfect, location or orientation". The level hold has a stab of its own, the same two presses.)
+            const bool flat = s.stabFlat && flatMode(mode);
+            const bool hangs = holdMode(mode) || kneels || flat, back = mode == 0x018D9EF8u || (kneels && mode == 0x018D9DA8u) || (flat && mode == 0x018D9DF0u),
+                       rest = mode == 0x018D9EB0u || (kneels && mode == 0x018D9D90u) || (flat && mode == 0x018D9DD8u);
             // (the game lets a strike land only once its own drawing back is done: struck 11 frames after, 2 hits of
             // 15; 14 frames after, 9 of 9; 18, 8 of 8 - runs hs6. So a strike is sent from 16 frames on.)
             w.backFrames = back ? w.backFrames + 1 : 0;
@@ -2463,12 +3124,50 @@ namespace
             // (STAB_TRIGGER: the raise counts only with the right trigger held. In the session of 2026-12-19 the hand
             // "went up" 24 times in 160 s of holding on, every one a reach for the next hold or for the holster - none
             // over the eyes - and 7 of them stabbed. The trigger is kept from the game while it means this.)
-            const bool trig = !s.stabTrigger || st.hand.trigger > (w.stab == 1 ? 0.35f : 0.55f);
-            g_takenStab = s.stabTrigger && swordOut && hangs && st.hand.trigger > 0.2f;
+            // (crouched it is always the trigger's: a hand held up there is mostly a reach for fur, and a sword drawn back
+            // would keep him down on a colossus's back)
+            // (STAB_FORWARD, asked for by a player at the third colossus's belly, 2026-12-23: "we need a way to stab horizontal".
+            // The same stab of the game's, with a second way in and a second way out: the trigger held, the hand pulled back 20 cm
+            // - or lying by the body as the trigger is squeezed - is the raise, and thrust forward 22 cm is the plunge. Measured in
+            // the play space, not from the head: leaning in and out must not do it. Always with the trigger.)
+            const bool forward = s.stabForward && swordOut && s.swing && !gripR && (holdMode(mode) || flat);
+            const V3 at{st.hand.pos[0], st.hand.pos[1], st.hand.pos[2]};
+            const bool wasOn = w.fwdOn; // (the frame it is let go in still counts: a trigger let go at the end of a thrust)
+            if (!forward || drawn || st.hand.trigger < 0.35f)
+                w.fwdOn = w.fwdNear = false;
+            else if (!w.fwdOn && st.hand.trigger > 0.55f)
+            {
+                V3 hx, hy, hz;
+                axesOf(Quat{hq[0], hq[1], hq[2], hq[3]}, hx, hy, hz);
+                const V3 flat{-hz.x, 0.0, -hz.z};
+                if (length(flat) > 0.2)
+                    w.fwdWay = unit(flat);
+                w.fwdOn = true, w.fwdFrom = at, w.fwdFront = w.fwdBack = 0.0;
+                w.fwdNear = dot(hand, w.fwdWay) < 0.12 && hand.y < 0.0;
+            }
+            const double along = w.fwdOn || wasOn ? dot(at - w.fwdFrom, w.fwdWay) : 0.0;
+            w.fwdFront = std::max(w.fwdFront, along);
+            const bool pulled = w.fwdOn && hand.y < 0.05 && (w.fwdFront - along >= 0.20 || w.fwdNear);
+            const bool needTrigger = s.stabTrigger || kneels || (w.stab == 1 && w.fwdOnly);
+            // STAB_EASY, a player's wish, 2026-12-25: "make it so we don't have to hold our arm all the way up or out". The
+            // trigger alone says a stab is meant, so with it held the moves are small: a fresh squeeze with the hand a bit up
+            // (30 cm under the eyes or higher) or out (35 cm from the head's line, over the waist) wants the sword back at once,
+            // or 15 cm up from anywhere; a quick jab of 15 cm down or forward strikes, as does letting the trigger go. Not
+            // crouched (there it would keep him down). One squeeze starts one stab without a rise, never the next one too.
+            // Never with the grip squeezed as well (the controller's own grip: gripR is false while the trigger is the stab's): that
+            // is a whole hand closing to take hold. (The player's 157 raises in four logs were all with the grip open.)
+            const bool easy = s.stabEasy && !kneels && hangs && !swimMode(mode) && st.hand.trigger > 0.55f && st.hand.grip < 0.35f;
+            if (st.hand.trigger < 0.35f)
+                w.easyFresh = true;
+            // (0.12 s without the grip: a whole hand closed to take hold squeezes both, the trigger often first)
+            w.easyFor = easy ? w.easyFor + dt : 0.0, w.easyLow = easy ? std::min(w.easyLow, hand.y) : hand.y;
+            const bool easyHeld = easy && w.easyFresh && w.easyFor >= 0.12 && (hand.y > -0.30 || (std::hypot(hand.x, hand.z) > 0.35 && hand.y > -0.55));
+            const bool trig = !needTrigger || st.hand.trigger > (w.stab == 1 ? 0.35f : 0.55f);
+            g_takenStab = (needTrigger || forward) && swordOut && hangs && st.hand.trigger > 0.2f;
             applyTaken();
             // (the trigger let go with the sword back: the stab is made from where the hand is; let go before the
             // game drew it back: the raise is given up)
-            const bool letGo = s.stabTrigger && w.stab == 1 && back && !trig;
+            const bool letGo = needTrigger && w.stab == 1 && back && !trig;
             const bool can = swordOut && s.swing && !gripR && (hangs || (s.stabAnywhere && gripL)) && (w.stab == 0 || trig || back);
             if (!can)
             {
@@ -2477,12 +3176,21 @@ namespace
                                  gripR ? "the sword hand took hold" : !trig ? "the trigger let go before the sword was back" : "the sword is away");
                 if (w.stab == 1 && w.told < 400u && hand.y - w.low >= 0.25 && !hangs && gripL)
                     ++w.refused[5];
-                w.stab = 0, w.low = hand.y;
+                // (the gesture's own raise, or a quick stab still owed, is dropped here: STAB_UNDO, below)
+                if ((w.stab == 1 || now < w.quickUntil) && w.stabAt >= 0)
+                    w.undoUntil = now + 1.0;
+                w.stab = 0, w.low = hand.y, w.fwdOnly = w.fwdArmed = false;
             }
             else if (w.stab == 0)
             {
                 w.low = std::min(w.low, hand.y);
-                if (hand.y - w.low >= 0.25 && hand.y > -0.25 && !zone)
+                if (pulled && now >= w.quickUntil)
+                {
+                    w.stab = 1, w.peak = hand.y, w.stabAt = -1.0, w.upAt = now, ++w.charges;
+                    w.fwdOnly = w.fwdArmed = true, w.fwdNear = false, w.fwdBack = along, w.fwdRear = at;
+                    say("holding on, the hand is pulled back with the trigger: the sword is wanted back");
+                }
+                else if (((hand.y - w.low >= 0.25 && hand.y > -0.25) || (easy && w.easyFor >= 0.12 && hand.y - w.easyLow >= 0.15) || easyHeld) && !zone)
                 {
                     if (!trig)
                     {
@@ -2492,8 +3200,12 @@ namespace
                     }
                     else
                     {
-                    w.stab = 1, w.peak = hand.y, w.stabAt = -1.0, ++w.charges;
-                    say("holding on, the hand went up: the sword is wanted back");
+                    w.stab = 1, w.peak = hand.y, w.stabAt = -1.0, w.upAt = now, ++w.charges;
+                    w.fwdOnly = w.fwdArmed = false, w.fwdFront = along, w.hasty = eager && now < w.quickUntil;
+                    w.easyFresh = false, w.easyFrom = easyHeld ? hand.y : std::min(w.low, hand.y);
+                    if (easy) // (a jab forward from here counts too)
+                        w.fwdArmed = true, w.fwdBack = along, w.fwdRear = at;
+                    say(easyHeld ? "holding on, the trigger is squeezed with the hand up or out: the sword is wanted back" : "holding on, the hand went up: the sword is wanted back");
                     }
                 }
                 else if (hand.y - w.low < 0.10)
@@ -2501,8 +3213,27 @@ namespace
             }
             else
             {
-                w.peak = std::max(w.peak, hand.y);
-                if (!back && (rest || !hangs) && now - w.stabAt >= 0.25)
+                w.peak = std::max(w.peak, hand.y), w.low = std::min(w.low, hand.y);
+                // (pulled back and then raised: from there it is brought down like any other)
+                if (w.fwdOnly && hand.y - w.low >= 0.25 && hand.y > -0.15)
+                    w.fwdOnly = false, w.peak = hand.y;
+                // (raised first and then pulled back, below the eyes: from there it is thrust)
+                if (!w.fwdArmed && pulled)
+                    w.fwdArmed = true, w.fwdBack = along, w.fwdRear = at;
+                if (w.fwdArmed && along <= w.fwdBack)
+                    w.fwdBack = along, w.fwdRear = at;
+                // (forward more than up: a hand on its way up over the head goes forward as well)
+                const double out = w.fwdArmed && (w.fwdOn || wasOn) ? along - w.fwdBack : 0.0;
+                // (STAB_EASY: a short one, if it is quick: a hand that drifts while the charge grows is none. And only of a small raise: a hand
+                // that went up 20 cm or more sinks back a little by itself, and is brought down all the way as before)
+                const bool jab = s.stabEasy && !kneels && ready && !w.fwdOnly && w.peak - w.easyFrom < 0.20;
+                const bool thrust = at.y - w.fwdRear.y < out * 0.8 && ((out >= 0.22 && hand.y < 0.10) || (jab && out >= 0.15 && dot(vh, w.fwdWay) > 0.9));
+                // (without the trigger rule a hand going up is as a rule a reach for the next hold: the sword is drawn
+                // back only once the hand has stayed up open for 0.4 s. In the player's log above it had taken hold
+                // 8 to 23 frames after nearly every rise. A quick raise and plunge is still a quick stab, below.)
+                // (the trigger held says the same at once, also with the trigger rule off; so does a stab just lost to a shake)
+                const bool stayed = needTrigger || w.hasty || st.hand.trigger > 0.55f || now - w.upAt >= s.stabWait;
+                if (!back && (rest || !hangs) && stayed && now - w.stabAt >= 0.25)
                 {
                     native_vr::pressButtons(native_vr::kSquare, 0.10);
                     w.stabAt = now, ++w.asks;
@@ -2514,13 +3245,26 @@ namespace
                 // (the charge: a tick four times a second, stronger as it grows over two seconds)
                 if (back && static_cast<int>((now - w.backAt) * 4.0) != w.tick)
                     w.tick = static_cast<int>((now - w.backAt) * 4.0), native_vr::pulse(1, static_cast<float>(std::clamp(0.15 + (now - w.backAt) * 0.35, 0.15, 0.85)), 0.03);
-                if (w.peak - hand.y >= 0.30 || letGo)
+                // STAB_EAGER, from a player's log of the fourth colossus, 2026-12-23: it shakes him every second or so, the calm
+                // between lasts 19 to 63 frames, 16 of them go for the sword to be back, and 6 of his 16 lost plunges passed the
+                // 30 cm only 4 to 11 frames after the shake had begun. So with the sword back a hand on its way down fast strikes
+                // from 12 cm on. (Not without: that may be a reach down for a hold.)
+                const bool plunge = !w.fwdOnly && (w.peak - hand.y >= 0.30 || (eager && ready && w.peak - hand.y >= 0.12 && vh.y < -1.2) || (jab && w.peak - hand.y >= 0.15 && vh.y < -0.9));
+                // (let go with the hand still back, no thrust begun: given up, and the game's sword is lowered: STAB_UNDO)
+                if (letGo && w.fwdOnly && out < 0.08)
                 {
+                    w.undoUntil = now + 1.0, w.stab = 0, w.low = hand.y, w.fwdOnly = w.fwdArmed = false;
+                    say("holding on, the trigger was let go with the hand still back: no stab");
+                }
+                else if (plunge || thrust || letGo)
+                {
+                    if (thrust && ++w.thrusts && w.told < 400u)
+                        say("holding on, the hand was thrust forward");
                     if (ready)
                     {
                         native_vr::pressButtons(native_vr::kSquare, 0.10);
                         g_strikeUntil = b.frames + 3u;
-                        ++w.stabs, w.lockUntil = now + 0.5;
+                        ++w.stabs, w.lockUntil = now + 0.5, w.quickUntil = 0; // (and none is owed any more)
                         native_vr::pulse(1, 0.9f, 0.08);
                         if (w.told < 400u && ++w.told)
                             std::fprintf(stderr, "[vr-sword] game frame %llu: holding on, the hand came down with the sword back for %.2f s: Square (the stab)\n",
@@ -2529,15 +3273,19 @@ namespace
                     else
                     {
                         // (the colossus shook the sword loose, or the hand was too quick for the game: the stab is
-                        // owed for 1.2 s, and made as a quick one as soon as he is at rest)
-                        ++w.empty, w.quickUntil = now + 1.2;
+                        // owed for 1.6 s, and made as a quick one as soon as he is at rest: in the log above the shakes were 61
+                        // to 67 frames long, and the sword needs 17 more)
+                        ++w.empty, w.quickUntil = now + (eager ? 1.6 : 1.2);
                         if (w.told < 400u && ++w.told)
                             std::fprintf(stderr, "[vr-sword] game frame %llu: holding on, the hand came down but the game's sword was not back (control mode %08x): a quick stab is owed\n",
                                          static_cast<unsigned long long>(b.frames), mode);
                     }
-                    w.stab = 0, w.low = hand.y;
+                    w.stab = 0, w.low = hand.y, w.fwdOnly = w.fwdArmed = false, w.fwdFront = along; // (the next pull back is counted from here)
                 }
             }
+            // (A hand raised again takes the owed stab's place, and the sword is drawn back for it at once: w.hasty. Kept and made
+            // with the hand up it took the next stab's charge, and so every stab's after it: 5 pairs of runs sf, trigger held:
+            // charge 25 on average before, 0 with it, for 2 blows more in 13.)
             if (can && w.stab == 0 && now < w.quickUntil)
             {
                 if (back && !w.wasBack)
@@ -2547,7 +3295,7 @@ namespace
                 {
                     native_vr::pressButtons(native_vr::kSquare, 0.10);
                     g_strikeUntil = b.frames + 3u;
-                    ++w.stabs, ++w.quick, w.quickUntil = 0, w.lockUntil = now + 0.5;
+                    ++w.stabs, ++w.quick, w.quickUntil = 0, w.lockUntil = now + 0.5, w.stabAt = now;
                     native_vr::pulse(1, 0.9f, 0.08);
                     if (w.told < 400u && ++w.told)
                         std::fprintf(stderr, "[vr-sword] game frame %llu: the quick stab owed: Square (the stab)\n", static_cast<unsigned long long>(b.frames));
@@ -2557,7 +3305,71 @@ namespace
             }
             else if (w.stab == 1 || !can)
                 w.quickUntil = 0;
+            // STAB_UNDO: the raise given up (the sword hand took hold, the trigger was let go) with the game's sword
+            // already back. The game holds it there, and he climbs no more until the next shake: in a player's log of
+            // 2026-12-21 for up to 512 frames, 7,798 in all against 7,664 hanging free ("you won't climb up at all no
+            // matter where you are grabbing"). Cross is the game's own way out, in one frame, with no strike and no
+            // leap [proven, runs un and stk]. Only a raise the gesture itself had begun is undone, within a second of its
+            // being given up: a sword drawn back with the button (X) is the player's own and stays back.
+            {
+                static int left = 0;
+                static uint64_t undone = 0;
+                static bool ours = false;
+                // (a Square sent just before the raise was dropped draws the sword back a few frames later: hence the second)
+                ours = back ? ours || now < w.undoUntil : false;
+                if (w.stab == 1)
+                    ours = false, w.undoUntil = 0;
+                // (an owed quick stab whose time ran out with the sword back)
+                if (back && w.stab == 0 && w.quickUntil > 0 && now >= w.quickUntil && now - w.quickUntil < 0.2 && now >= w.lockUntil)
+                    ours = true;
+                // (not while he crouches: the sword goes down with the crouch's end, and Cross is his jump there)
+                left = back && ours && !kneels && w.stab == 0 && now >= w.quickUntil && now >= w.lockUntil ? left + 1 : 0;
+                // (tests, SOTC_VR_TEST_STAB_DROP=<n>: the raise counts as given up once the sword has been back for n frames)
+                static const int dropAt = std::getenv("SOTC_VR_TEST_STAB_DROP") ? std::atoi(std::getenv("SOTC_VR_TEST_STAB_DROP")) : 0;
+                if (dropAt > 0 && back && static_cast<int>(w.backFrames) >= dropAt)
+                    left = static_cast<int>(w.backFrames) - dropAt + 1;
+                if (s.stabUndo && left > 0 && left % 20 == 3)
+                {
+                    native_vr::pressButtons(native_vr::kCross, 0.05);
+                    if (++undone <= 200u)
+                        std::fprintf(stderr, "[vr-sword] game frame %llu: the raise was given up with the sword back: Cross, it is lowered again (%llu so far)\n",
+                                     static_cast<unsigned long long>(b.frames), static_cast<unsigned long long>(undone));
+                }
+            }
             w.wasBack = back;
+            // (every strike, how long it was and how he lay to the fur: one that ends after a frame or two never lands, and why is
+            // not known: 25 in the logs of one player, in streaks, the sword back 36 to 52 frames)
+            {
+                static uint32_t was = 0;
+                static uint64_t from = 0;
+                static uint32_t told = 0;
+                static int backFor = 0, waited = 0;
+                static double lay[4] = {};
+                const bool strikes = mode == 0x018D9F10u || mode == 0x018D9E08u;
+                if (strikes && was != mode)
+                {
+                    from = b.frames, waited = backFor;
+                    g_find.strikeMissed = g_find.strikeRefused = g_find.strikeTakes = g_find.strikeAsked = g_find.strikeFound = g_find.strikeWeak = 0u;
+                    Gp own;
+                    V3 pn, gx, gy, gz;
+                    if (const Player q = player(); q.ok && gpTake(own, q.object + 0x90u + 0xC0u) && gpPlace(own, pn, gx, gy, gz))
+                    {
+                        const V3 n = unit(gy);
+                        const auto from0 = [&](V3 at) { return dot(at - pn, n) * native_vr::worldScale(); };
+                        lay[0] = from0(bonePos(q.matrices, 23u)), lay[1] = n.y, lay[2] = from0(q.root), lay[3] = from0(bonePos(q.matrices, 15u));
+                    }
+                    else
+                        lay[0] = lay[1] = lay[2] = lay[3] = -9.0;
+                }
+                else if (!strikes && (was == 0x018D9F10u || was == 0x018D9E08u) && ++told <= 300u)
+                    std::fprintf(stderr, "[vr-strike] game frame %llu: a strike of %d frames (%s fur), the sword back %d before; the fur's way out %.2f up; from the fur: his sword hand %.2f m, his hips %.2f, his left hand %.2f; the game's own line missed the fur in %u of %u frames, touched what takes no stab in %u, found for it in %u (fur in %u, a weak point in %u)\n",
+                                 static_cast<unsigned long long>(b.frames), static_cast<int>(b.frames - from), was == 0x018D9F10u ? "standing" : "level", waited, lay[1], lay[0], lay[2], lay[3], g_find.strikeMissed, g_find.strikeAsked,
+                                 g_find.strikeRefused, g_find.strikeFound, g_find.strikeTakes, g_find.strikeWeak);
+                backFor = back ? static_cast<int>(w.backFrames) : backFor;
+                was = mode;
+            }
+            if (static const bool tell = std::getenv("SOTC_VR_TEST_POWER") != nullptr; tell && (back || mode == 0x018D9F10u) && w.backFrames % 6 == 0)
+                std::fprintf(stderr, "[vr-power] %d frames back (mode %04x): charge %.2f\n", static_cast<int>(w.backFrames), mode & 0xFFFFu, static_cast<double>(real(0x011E3EE8u)));
         }
 
         // ---- the swing ----
@@ -2588,9 +3400,13 @@ namespace
         else
             w.slowFor = 0;
         // (while he holds on a fast move of the blade is the stab's, never a swing)
-        const bool holding = holdMode(raw32(raw32(kPlayerPointer) + 0x7E0u)) || (gripL && !gripR);
-        if (s.swing && swordOut && !holding && (w.moving || speed >= s.swingSpeed))
+        const uint32_t modeHere = raw32(raw32(kPlayerPointer) + 0x7E0u);
+        const bool holding = holdMode(modeHere) || (s.stabCrouch && kneelMode(modeHere)) || (s.stabFlat && flatMode(modeHere)) || (gripL && !gripR);
+        if (s.swing && (swordOut || stick) && !holding && (w.moving || speed >= s.swingSpeed))
         {
+            // (waved to and fro without a rest it is one long move: it counts again once the game's swing, control mode 9a18, is over)
+            if (stick && w.fired && modeHere != 0x018D9A18u && now >= w.lockUntil + 0.2)
+                w.fired = false;
             if (!w.moving)
                 w.moving = true, w.fired = false, w.why = -1, w.moveBegan = now, w.topSpeed = 0, std::fill(std::begin(w.whyFrames), std::end(w.whyFrames), 0);
             if (speed > w.topSpeed)
@@ -2604,7 +3420,7 @@ namespace
                 if (++w.whyFrames[why] >= w.whyFrames[w.why < 0 ? why : w.why])
                     w.why = why;
             }
-            else if (!w.fired && speed >= s.swingSpeed * 0.8)
+            else if (!w.fired && speed >= s.swingSpeed * 0.8 && !(stick && modeHere == 0x018D9A18u))
             {
                 w.fired = true;
                 faceBody();
@@ -2615,11 +3431,11 @@ namespace
                 w.stepFrom = p.root, w.stepFwd = b.drawnFwd, w.stepFrames = 30;
                 native_vr::pulse(1, 0.5f, 0.05);
                 char line[120];
-                std::snprintf(line, sizeof line, "a swing: Square (%.2f s into the move%s)", now - w.moveBegan, w.why >= 0 ? ", after its wind-up" : "");
+                std::snprintf(line, sizeof line, "%s: Square (%.2f s into the move%s)", stick ? "the stick is waved" : "a swing", now - w.moveBegan, w.why >= 0 ? ", after its wind-up" : "");
                 say(line);
             }
         }
-        else if (!swordOut || holding)
+        else if (!(swordOut || stick) || holding)
             w.moving = w.fired = false;
     }
     // The game's aim of a raised sword or a drawn bow (doit_nico_sight_on, each frame; f13 and f14 are the stick's
@@ -2679,7 +3495,9 @@ namespace
             const V3 game{real(way), real(way + 4u), real(way + 8u)}, place{real(at), real(at + 4u), real(at + 8u)};
             const bool byHand = (w.drawing || g_body.frames - w.releasedAt < 30u) && w.nocks > 0u && finite(w.aim) && length(w.aim) > 0.5;
             const bool mine = byHand && native_vr::settings().bowAim;
-            const V3 from = w.from + w.aim * 0.10;
+            if (byHand && g_shot.have && g_body.frames - g_shot.frame < 30u && native_vr::settings().bowArrow)
+                w.aim = g_shot.way; // (as the arrow lay on the bow when the string was let go)
+            const V3 from = byHand && g_shot.have && g_body.frames - g_shot.frame < 30u && native_vr::settings().bowArrow ? g_shot.rest : w.from + w.aim * 0.10;
             const bool placed = mine && finite(from) && length(from - place) < 1.5;
             const double apart = byHand ? std::acos(std::clamp(dot(unit(game), w.aim), -1.0, 1.0)) * 180.0 / kPi : 0.0;
             if (mine)
@@ -2704,6 +3522,192 @@ namespace
         }
         bowProbe("an arrow leaves");
         w.arrowOriginal(rdram, ctx, runtime);
+    }
+    // ---- what the bow's mark and the sword's light aim at (AIM_MARK, SWORD_LIGHT) ----
+    // One point of the game's serves both: sprWeaponSetMarker(point, his place, shown), given each frame of an aim. The
+    // game takes it from where its own hidden camera looks, so the mark floated with the head on the flat picture's
+    // plane while arrows went along the hands, and the raised sword's light was judged (how far the point is from the
+    // way to the colossus) by a camera the player never sees. Here the point is where the arrow's line, or the blade's,
+    // meets something, asked of the game's own ray (the one its sight is made with), else as far as the weapon reaches.
+    constexpr uint32_t kSetMarker = 0x01407568u, kMarkerShown = 0x01466EA0u, kClipRay = 0x0112D590u, kWeaponRange = 0x014075B8u, kLightPower = 0x01466C44u, kPower = 0x011E3EE8u;
+    struct Marker
+    {
+        PS2Runtime::RecompiledFunction original = nullptr;
+        V3 at;
+        uint64_t frame = 0, bow = 0, sword = 0, hits = 0, lost = 0;
+    } g_marker;
+    double lookOff(V3 from, V3 way); // (tests) degrees from a way to the colossus's focus point, below 0: not known
+    void markerHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        Marker &k = g_marker;
+        const native_vr::Settings &s = native_vr::settings();
+        const uint32_t point = GPR_U32(ctx, 4), shown = GPR_U32(ctx, 6), work = point - 48u, sight = work + 400u;
+        const Player p = player();
+        const bool can = shown && g_body.first && p.ok && inRam(work, 0x4B0u);
+        const bool bow = can && g_bow.drawing && s.bowAim && s.aimMark != 0 && raw32(kSelectWeapon) == 4u && (lineNow() || g_bow.aimHave);
+        // (however it was raised: by the arm, the left trigger or a button of the game's)
+        const bool sword = can && !bow && s.swordLight != 0 && raw32(kSelectWeapon) == 1u && raw32(sight) != 0u && raw32(sight + 8u) == kSightSword && g_arm[1].tracked;
+        if (!bow && !sword)
+        {
+            native_vr::setAimMark(nullptr);
+            // (tests, with SWORD_LIGHT=0: the light as the game itself judges it)
+            static const bool old = std::getenv("SOTC_VR_TEST_MARK") != nullptr;
+            if (old && shown && inRam(point, 16u) && p.ok && g_body.frames % 10u == 0u && raw32(kSelectWeapon) == 1u)
+            {
+                const V3 hand = bonePos(p.matrices, 24u), at{real(point), real(point + 4u), real(point + 8u)};
+                std::fprintf(stderr, "[vr-mark] game frame %llu: the game's own point; the light's strength %.2f, that point %.0f deg from the colossus, the blade %.0f\n", static_cast<unsigned long long>(g_body.frames),
+                             real(kLightPower), lookOff(hand, unit(at - hand)), lookOff(hand, g_sword.aim));
+            }
+            // The bow out and the string not held: the game shows its own mark all the same, and it goes with the head ("you can
+            // still see the old aiming reticle and it still moves around with your head", a player, 2026-12-24). It is left out,
+            // but for a draw made with the button: there the arrow does go by the game's mark. (MARK_REST=1: drawn as before)
+            const uint32_t weapon = raw32(kSelectWeapon), mode = p.ok ? raw32(p.object + 0x7E0u) : 0u;
+            const bool byButton = bowDrawn(mode) && !g_bow.drawing && g_body.frames - g_bow.releasedAt > 30u;
+            static const bool keepOld = std::getenv("SOTC_VR_MARK_REST") && std::atoi(std::getenv("SOTC_VR_MARK_REST")) == 1;
+            const bool hide = can && weapon == 4u && s.bowAim && s.aimMark != 0 && !byButton && !keepOld;
+            k.original(rdram, ctx, runtime);
+            if (shown)
+            {
+                static uint64_t told = 0, n = 0;
+                static uint32_t was = ~0u;
+                const uint32_t now = (weapon << 1) | (hide ? 1u : 0u);
+                if ((now != was || ++n % 300u == 0u) && told < 60u && ++told)
+                    std::fprintf(stderr, "[vr-mark] game frame %llu: the game shows its own mark (weapon %u, control mode %08x, first person %d, string held %d): %s\n", static_cast<unsigned long long>(g_body.frames),
+                                 weapon, mode, g_body.first ? 1 : 0, g_bow.drawing ? 1 : 0, hide ? "left out" : "drawn");
+                was = now;
+            }
+            if (hide)
+            {
+                const uint32_t none = 0u;
+                std::memcpy(g_ram + (kMarkerShown & 0x1FFFFFCu), &none, 4);
+            }
+            return;
+        }
+        V3 from, way;
+        if (bow)
+            from = lineNow() ? g_line.rest : g_bow.from, way = lineNow() ? g_line.way : g_bow.aim;
+        else
+        {
+            from = bonePos(p.matrices, 24u), way = handAsk(g_arm[1].hand, kArm[1].side, V3{}).handle;
+            float hp[3], hq[4];
+            if (native_vr::headPose(hp, hq))
+            {
+                V3 X, Y, Z;
+                axesOf(Quat{hq[0], hq[1], hq[2], hq[3]}, X, Y, Z);
+                const float f[3] = {static_cast<float>(-Z.x), static_cast<float>(-Z.y), static_cast<float>(-Z.z)};
+                const V3 looks = unit(playToWorld(f));
+                if (s.swordLight == 2)
+                    way = looks, from = playOrigin(p) + playToWorld(hp) * (1.0 / native_vr::worldScale());
+                else if (constexpr double steep = 0.5; way.y > steep)
+                {
+                    // (a sword held up is held steeply, 60 degrees and more in a player's video, and a blade that points
+                    // at the sky points at no colossus. Past 30 degrees up it counts by where it leans: its height goes
+                    // on at a quarter of the pace, and close to upright, where it leans nowhere, the way he looks helps)
+                    const double p0 = std::asin(steep), up = p0 + (std::asin(std::min(way.y, 1.0)) - p0) * 0.25;
+                    const V3 lean = V3{way.x, 0, way.z} + level(looks) * (0.3 * std::clamp((way.y - 0.8) / 0.2, 0.0, 1.0));
+                    if (length(lean) > 1e-3)
+                        way = unit(lean) * std::cos(up) + kUp * std::sin(up);
+                }
+            }
+        }
+        const uint32_t sp = (GPR_U32(ctx, 29) - 0x200u) & ~15u, res = sp + 0x40u, a = sp + 0x100u, b = sp + 0x110u;
+        if (!finite(from) || !finite(way) || length(way) < 0.5 || !inRam(sp - 0x1000u, 0x1200u) || !runtime->hasFunction(kClipRay) || !runtime->hasFunction(kWeaponRange))
+        {
+            native_vr::setAimMark(nullptr);
+            return k.original(rdram, ctx, runtime);
+        }
+        double range = 100.0;
+        {
+            R5900Context own = *ctx;
+            SET_GPR_U32(&own, 29, sp);
+            if (guestCall(rdram, own, runtime, kWeaponRange) && std::isfinite(own.f[0]) && own.f[0] > 1.0f)
+                range = own.f[0];
+        }
+        V3 to = from + way * range;
+        const auto put = [](uint32_t at, V3 v)
+        {
+            const float f[4] = {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z), 1.0f};
+            std::memcpy(g_ram + (at & 0x1FFFFFCu), f, 16);
+        };
+        uint32_t horse = 0u; // (the horse he rides, if any, as the game's own sight gives it: the ray passes him)
+        if (constexpr uint32_t ridden = 0x013437B8u; runtime->hasFunction(ridden))
+        {
+            R5900Context ask = *ctx;
+            SET_GPR_U32(&ask, 29, sp);
+            SET_GPR_U32(&ask, 4, raw32(sight + 4u));
+            if (guestCall(rdram, ask, runtime, ridden))
+                horse = GPR_U32(&ask, 2);
+        }
+        bool hit = false;
+        const auto ray = [&](V3 p0, V3 p1) // does anything lie between the two? (`to`: where)
+        {
+            put(a, p0), put(b, p1);
+            std::memset(g_ram + (res & 0x1FFFFFCu), 0, 0xA0u);
+            std::memcpy(g_ram + (sp & 0x1FFFFFCu), &horse, 4);
+            R5900Context own = *ctx;
+            SET_GPR_U32(&own, 29, sp);
+            SET_GPR_U32(&own, 4, res);
+            SET_GPR_U32(&own, 5, a);
+            SET_GPR_U32(&own, 6, b);
+            SET_GPR_U32(&own, 7, raw32(sight + 8u));
+            SET_GPR_U32(&own, 8, 0x01128818u);
+            SET_GPR_U32(&own, 9, 0u);
+            SET_GPR_U32(&own, 10, 0u);
+            SET_GPR_U32(&own, 11, 0x01123650u);
+            if (!guestCall(rdram, own, runtime, kClipRay))
+                return ++k.lost, false;
+            const V3 at{real(res + 64u), real(res + 68u), real(res + 72u)};
+            if (GPR_U32(&own, 2) != 1u || !finite(at) || length(at - p0) > length(p1 - p0) * 1.01 + 0.01)
+                return false;
+            to = at;
+            return true;
+        };
+        // An arrow flies straight only as far as it was drawn: past the reach times the cube of the draw's strength (the
+        // game's power, 0 to 1, full after about a second and a half) it falls, 14.7 m/s2 at some 54 m/s (the game's own
+        // numbers, its arrow routine 0x0136B710, and its flights in runs f1, f2 and rb). The mark follows that way, so
+        // it comes up from below as the bow is drawn and stands still when the draw is full.
+        const double power = std::clamp(real(kPower) / 100.0, 0.0, 1.0), straight = bow ? range * power * power * power : range;
+        const auto along = [&](double d)
+        {
+            const double t = std::max(0.0, d - straight) / 54.0;
+            return from + way * d - kUp * (0.5 * 14.7 * t * t);
+        };
+        double d0 = 0.3;
+        const double first = std::clamp(straight, 1.0, range);
+        hit = ray(along(d0), along(first));
+        for (int i = 1; !hit && first < range && i <= 6; ++i)
+        {
+            d0 = first + (range - first) * (i - 1) / 6.0;
+            hit = ray(along(d0), along(first + (range - first) * i / 6.0));
+        }
+        if (!hit)
+            to = along(range);
+        const V3 game{real(point), real(point + 4u), real(point + 8u)};
+        put(point, to);
+        k.at = to, k.frame = g_body.frames, ++(bow ? k.bow : k.sword), k.hits += hit;
+        k.original(rdram, ctx, runtime);
+        // (the game's own mark is not drawn: it would float before the head on the flat picture's plane)
+        const uint32_t off = 0u;
+        static const bool keepFlag = std::getenv("SOTC_VR_TEST_MARK_KEEP") != nullptr; // (tests: it is)
+        if (!keepFlag)
+            std::memcpy(g_ram + (kMarkerShown & 0x1FFFFFCu), &off, 4);
+        if (bow && s.aimMark == 1)
+        {
+            const V3 d = (to - playOrigin(p)) * native_vr::worldScale();
+            const float m[3] = {static_cast<float>(dot(d, right(g_body.fwd))), static_cast<float>(dot(d, kUp)), static_cast<float>(-dot(d, g_body.fwd))};
+            native_vr::setAimMark(m);
+        }
+        else
+            native_vr::setAimMark(nullptr);
+        static const bool each = std::getenv("SOTC_VR_TEST_MARK") != nullptr;
+        static uint64_t told = 0;
+        if ((each && g_body.frames % 10u == 0u) || ((k.bow + k.sword) % 90u == 1u && told < 200u && ++told))
+            std::fprintf(stderr, "[vr-mark] game frame %llu: %s aims from %.2f %.2f %.2f along %.3f %.3f %.3f: %s %.1f away at %.2f %.2f %.2f (reach %.0f); the game's own point was %.2f %.2f %.2f, %.0f deg from it; "
+                                 "the string hand's fingers are %.3f from the arrow's end; drawn %.0f %%; the light's strength %.2f, %.0f deg from the colossus (-1: not known)\n",
+                         static_cast<unsigned long long>(g_body.frames), bow ? "the bow" : s.swordLight == 2 ? "the look" : "the blade", from.x, from.y, from.z, way.x, way.y, way.z, hit ? "something" : "nothing, so a point",
+                         length(to - from), to.x, to.y, to.z, range, game.x, game.y, game.z, std::acos(std::clamp(dot(unit(game - from), way), -1.0, 1.0)) * 180.0 / kPi, bow ? g_line.side : 0.0, power * 100.0, real(kLightPower),
+                         lookOff(from, way));
     }
     void bowStartCount(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -2730,6 +3734,32 @@ namespace
                   {0x014502E0u, "AttackCancelForTwoBoneRay"}, {0x01450470u, "AttackCancelForOneBoneRay"}, {0x013B5658u, "getPlayerWeaponHitAttr"}, {0x0134C258u, "GetCharacterAttackedFlag"},
                   {0x013D5430u, "AI_CheckDamage_Sword"}, {0x010CC8C0u, "SendCharaAttackMsg"}, {0x0134C110u, "SendAttackMailToVCol"}, {0x013B5678u, "player_SetGripDamage"},
                   {0x014563D8u, "SCRConditionAttacked"}, {0x013FA628u, "startAttackEffect"}, {0x0134C280u, "GetCharacterAttackedGPAttr"}, {0x013B53B0u, "getPlayerLastAttrStatus"}};
+    // The blow itself, a little after SendDamageLater (the routine that call hands on, 0x013B3A08): it takes the game's
+    // charge (0x011E3EE8, 0 to 100) as the blow's strength, after setting it to 0 if what the sword is in cannot be cut
+    // (the surface's attribute without its bit 3). STAB_POWER: a stab made by hand strikes with at least that much.
+    constexpr uint32_t kBlow = 0x013B3A08u, kAttackPower = 0x011E3EE8u, kResetPower = 0x01358788u;
+    PS2Runtime::RecompiledFunction g_blowOriginal = nullptr, g_resetOriginal = nullptr;
+    bool g_inBlow = false, g_blowUncut = false;
+    void resetPowerHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_blowUncut = g_blowUncut || g_inBlow;
+        g_resetOriginal(rdram, ctx, runtime);
+    }
+    void blowHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        const float had = static_cast<float>(real(kAttackPower)), least = holdMode(raw32(raw32(kPlayerPointer) + 0x7E0u)) || (native_vr::settings().stabFlat && flatMode(raw32(raw32(kPlayerPointer) + 0x7E0u))) ? native_vr::settings().stabPower : 0.0f; // (only while he holds on)
+        const float used = std::isfinite(had) ? std::max(had, least) : least;
+        if (used != had)
+            std::memcpy(g_ram + (kAttackPower & 0x1FFFFFCu), &used, 4);
+        g_inBlow = true, g_blowUncut = false;
+        g_blowOriginal(rdram, ctx, runtime);
+        g_inBlow = false;
+        static uint64_t n = 0;
+        if (++n <= 400u)
+            std::fprintf(stderr, "[vr-sword] game frame %llu: the blow (its %llu): charge %.1f of 100, struck with %.1f%s\n", static_cast<unsigned long long>(g_body.frames),
+                         static_cast<unsigned long long>(n), had, used, g_blowUncut ? "; the sword is in something that cannot be cut: no strength left" : "");
+    }
     template <int I>
     void seenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -2792,6 +3822,174 @@ namespace
                          inRam(raw32(kPlayerPointer), 0xA00u) ? raw32(raw32(kPlayerPointer) + 0x7E0u) : 0u);
         g_sword.chargeOriginal(rdram, ctx, runtime);
     }
+    // ---- STAB_FIND: a stab whose line misses the fur finds the fur he holds ----
+    // While the sword is back and in the strike the game asks each frame whether the line from the sword (OptBone_sword) to the
+    // point of the blow (OptBone_hit) touches a surface (0x013B08B0, by _SCRGetCollisionTwoBoneRay). Touched: "attack succeeded"
+    // (key 11), and the blow goes to that very surface, a weak point or not. Nothing touched: no key, and the strike ends after
+    // one frame with no blow. Touched, but a surface that takes no stab (bare hide, stone): "attack failed" (key 9), no blow.
+    // One-frame strikes were 14 of a player's 35 at the tenth colossus (2026-12-24). So when the game's own line touches nothing
+    // or a surface the game would refuse, the fur is looked for straight through the surface he holds: under his sword hand, his
+    // chest, between the two, and around the hand; the first that is a weak point, else the first that takes a stab (else, for
+    // a line that touched nothing, the first that is there). The answer is the game's own kind of answer.
+    constexpr uint32_t kTwoBoneRay = 0x0137BB00u, kStabAsk = 0x013B092Cu, kWeakIndex = 0x01378D00u, kGeoAttr = 0x010C1F68u, kGeoObject = 0x011329C0u, kFirstObj = 0x0137C348u;
+    constexpr uint64_t kWeakBits = 0x00C0000000000000ull; // (the two bits of a surface's code that say weak point, as at 0x013FBC60)
+    // (which surfaces take a stab: the game's own rule, 0x013B0940 to 0x013B0978)
+    bool takesStab(uint64_t attr) { return (attr & 8u) != 0u || (attr & 0x7C00u) == 0x2000u || (attr & 0x7C00u) == 0x3800u || (attr & (0xFE00ull << 38)) == (0x9000ull << 38); }
+    bool stabMode(uint32_t m) { return m == 0x018D9EF8u || m == 0x018D9F10u || m == 0x018D9DF0u || m == 0x018D9E08u; }
+    bool g_badTouch = false; // (tests, SOTC_VR_TEST_FIND_MISS=2: the game is to read the surface its line touched as bare hide)
+    PS2Runtime::RecompiledFunction g_geoAttrOriginal = nullptr;
+    void geoAttrHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const bool lie = g_badTouch && GPR_U32(ctx, 31) == 0x013B093Cu;
+        g_geoAttrOriginal(rdram, ctx, runtime);
+        if (lie && ctx->pc == 0x013B093Cu)
+            SET_GPR_U64(ctx, 2, 0x403ull), g_badTouch = false;
+    }
+    void twoBoneRayHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        StabFind &f = g_find;
+        const uint32_t him = raw32(kPlayerPointer), ra = GPR_U32(ctx, 31);
+        // (the blow itself lands up to four frames after the strike, when he is back in the mode of holding on: the line is asked
+        // for there too, and a miss there loses the blow like one before it - ct3, frame 1062, 2026-12-24)
+        bool his = ra == kStabAsk && GPR_U32(ctx, 8) == him && inRam(him, 0xA00u);
+        if (his)
+        {
+            const uint32_t mode = raw32(him + 0x7E0u);
+            if (mode == 0x018D9F10u || mode == 0x018D9E08u)
+                f.struckAt = g_body.frames;
+            his = stabMode(mode) || ((mode == 0x018D9EB0u || mode == 0x018D9DD8u) && f.struckAt != 0u && g_body.frames - f.struckAt <= 6u);
+        }
+        if (!his)
+            return f.original(rdram, ctx, runtime);
+        const R5900Context asked = *ctx;
+        const uint32_t geo = GPR_U32(ctx, 4), filter = GPR_U32(ctx, 7), callback = GPR_U32(ctx, 9), arg = GPR_U32(ctx, 10), sp = GPR_U32(ctx, 29);
+        f.original(rdram, ctx, runtime);
+        if ((ctx->pc != ra || GPR_U32(ctx, 29) != sp) && !guestFinish(rdram, *ctx, runtime, ra, sp, 6000, g_cuts.steps)) // (cut short by the scheduler: run on to its end here)
+            return;
+        ++f.asked, ++f.strikeAsked;
+        static const int force = std::getenv("SOTC_VR_TEST_FIND_MISS") ? std::atoi(std::getenv("SOTC_VR_TEST_FIND_MISS")) : 0; // (tests, 1: the game's own line never touches the fur; 2: what it touches takes no stab)
+        if (force == 1)
+            SET_GPR_U32(ctx, 2, 0u);
+        g_badTouch = force == 2 && GPR_U32(ctx, 2) != 0u;
+        const bool touched = GPR_U32(ctx, 2) != 0u;
+        const uint32_t res = sp - 0x400u, a = sp - 0x420u, b = sp - 0x430u, low = sp - 0x600u;
+        const auto ask = [&](uint32_t fn, uint64_t a0, uint32_t a1, uint64_t &out)
+        {
+            R5900Context c = asked;
+            SET_GPR_U32(&c, 29, low);
+            SET_GPR_U64(&c, 4, a0);
+            SET_GPR_U32(&c, 5, a1);
+            const bool ok = runtime->hasFunction(fn) && guestCall(rdram, c, runtime, fn);
+            out = GPR_U64(&c, 2);
+            return ok;
+        };
+        if (touched)
+        {
+            uint64_t attr = 0;
+            if (!inRam(low - 0x800u, 0xE00u) || !ask(kGeoAttr, geo, 0u, attr) || (takesStab(attr) && !g_badTouch))
+                return;
+            ++f.refused, ++f.strikeRefused;
+        }
+        else
+            ++f.missed, ++f.strikeMissed;
+        R5900Context mine = asked; // (for the place of the surface he holds: outside the mod's own step there is no context for it)
+        struct Lend
+        {
+            R5900Context *ctx = g_guestCtx;
+            PS2Runtime *rt = g_guestRt;
+            ~Lend() { g_guestCtx = ctx, g_guestRt = rt; }
+        } lend;
+        g_guestCtx = &mine, g_guestRt = runtime;
+        const Player p = player();
+        Gp own;
+        V3 at, X, Y, Z;
+        static const bool tell = std::getenv("SOTC_VR_TEST_FIND") != nullptr; // (tests: every line asked for)
+        if (tell)
+            std::fprintf(stderr, "[vr-find] game frame %llu: %s; first person %d, him %d, stack %d, geo %08x %d, clip %d, own %d\n", static_cast<unsigned long long>(g_body.frames), touched ? "touched what takes no stab" : "missed", g_body.first ? 1 : 0, p.ok ? 1 : 0,
+                         inRam(sp - 0x1000u, 0x1200u) ? 1 : 0, geo, inRam(geo, 0x50u) ? 1 : 0, runtime->hasFunction(kClipRay) ? 1 : 0, gpTake(own, him + 0x90u + 0xC0u) ? (gpPlace(own, at, X, Y, Z) ? 2 : 1) : 0);
+        if (!native_vr::settings().stabFind || !g_body.first || !p.ok || !inRam(sp - 0x1000u, 0x1200u) || !inRam(geo, 0x50u) || !runtime->hasFunction(kClipRay) || !gpTake(own, him + 0x90u + 0xC0u) || !gpPlace(own, at, X, Y, Z))
+            return;
+        const auto put = [](uint32_t to, V3 v)
+        {
+            const float q[4] = {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z), 1.0f};
+            std::memcpy(g_ram + (to & 0x1FFFFFCu), q, 16);
+        };
+        const V3 n = unit(Y), hand = bonePos(p.matrices, kArm[1].wrist), chest = p.root;
+        const V3 tx = unit(X - n * dot(X, n)), tz = unit(Z - n * dot(Z, n));
+        const V3 tries[] = {hand, (hand + chest) * 0.5, chest, hand + tx * 0.25, hand - tx * 0.25, hand + tz * 0.25, hand - tz * 0.25};
+        uint8_t best[0x40];
+        int have = 0; // 1 something, 2 a surface that takes a stab, 3 a weak point
+        uint64_t boss = 0;
+        if (!ask(kFirstObj, 0x01465908u, 0u, boss)) // (the colossus, asked for as the game's own rule does)
+            boss = 0;
+        if (static bool once = false; tell && !once && boss != 0u)
+        {
+            uint64_t one = 0, two = 0;
+            once = true;
+            const bool ok = ask(kWeakIndex, 0x0040000000000000ull, static_cast<uint32_t>(boss), one) && ask(kWeakIndex, 0x0080000000000000ull, static_cast<uint32_t>(boss), two);
+            std::fprintf(stderr, "[vr-find] the game's weak point for code 1: %d, for code 2: %d (asked %d)\n", static_cast<int32_t>(one), static_cast<int32_t>(two), ok ? 1 : 0);
+        }
+        for (const V3 &t : tries)
+        {
+            const V3 over = t - n * dot(t - at, n); // (on the plane of the surface he holds, by where he holds it)
+            if (!finite(over))
+                continue;
+            put(a, over + n * 0.6), put(b, over - n * 0.8);
+            std::memset(g_ram + (res & 0x1FFFFFCu), 0, 0x100u);
+            std::memcpy(g_ram + (low & 0x1FFFFFCu), &arg, 4);
+            R5900Context c = asked;
+            SET_GPR_U32(&c, 29, low);
+            SET_GPR_U32(&c, 4, res);
+            SET_GPR_U32(&c, 5, a);
+            SET_GPR_U32(&c, 6, b);
+            SET_GPR_U32(&c, 7, filter);
+            SET_GPR_U32(&c, 8, 0u);
+            SET_GPR_U32(&c, 9, 0u);
+            SET_GPR_U32(&c, 10, 0u);
+            SET_GPR_U32(&c, 11, callback);
+            const bool ran = guestCall(rdram, c, runtime, kClipRay);
+            if (tell)
+                std::fprintf(stderr, "[vr-find]   from the fur: hand %.2f, chest %.2f; asked %.2f %.2f %.2f along %.2f %.2f %.2f: ran %d, answer %u\n", dot(hand - at, n), dot(chest - at, n), over.x, over.y, over.z, n.x, n.y, n.z,
+                             ran ? 1 : 0, GPR_U32(&c, 2));
+            if (!ran || GPR_U32(&c, 2) == 0u)
+                continue;
+            uint64_t attr = 0, thing = 0, index = ~0ull;
+            const bool read = ask(kGeoAttr, res, 0u, attr), takes = read && takesStab(attr);
+            const bool spot = takes && (attr & kWeakBits) != 0u && boss != 0u && ask(kGeoObject, res, 0u, thing) && static_cast<uint32_t>(thing) == static_cast<uint32_t>(boss) &&
+                              ask(kWeakIndex, attr & kWeakBits, static_cast<uint32_t>(thing), index) && static_cast<int32_t>(index) >= 0;
+            const int worth = spot ? 3 : takes ? 2 : 1;
+            if (tell)
+                std::fprintf(stderr, "[vr-find]     it touched %08x (the colossus %08x), its surface %016llx, weak point %d, worth %d\n", static_cast<uint32_t>(thing), static_cast<uint32_t>(boss), static_cast<unsigned long long>(attr), static_cast<int32_t>(index), worth);
+            if (worth > have)
+                std::memcpy(best, g_ram + (res & 0x1FFFFFFu), sizeof best), have = worth;
+            if (have == 3)
+                break;
+        }
+        if (have < (touched ? 2 : 1)) // (nothing better than the game's own answer: that stands)
+            return;
+        std::memcpy(g_ram + (geo & 0x1FFFFFFu), best, sizeof best);
+        SET_GPR_U32(ctx, 2, 1u);
+        g_badTouch = false;
+        ++f.found, ++f.strikeFound, f.weak += have == 3, f.strikeWeak += have == 3, f.strikeTakes += have >= 2;
+    }
+    // (tests, SOTC_VR_TEST_KEYS=1: the "keys" the game's own routines raise for him around a stab - CharaCtrlSetScriptCtrlStatus,
+    // 0x010CC178: a bit in his class's word at +0x920, which the table of his control modes goes by - and by whom)
+    constexpr uint32_t kSetKey = 0x010CC178u;
+    PS2Runtime::RecompiledFunction g_setKeyOriginal = nullptr;
+    void setKeyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        const uint32_t who = GPR_U32(ctx, 4), bit = GPR_U32(ctx, 5), ra = GPR_U32(ctx, 31), him = raw32(kPlayerPointer);
+        if (who == him && inRam(him, 0xA00u))
+        {
+            const uint32_t mode = raw32(him + 0x7E0u);
+            static uint32_t told = 0;
+            if ((mode == 0x018D9F10u || mode == 0x018D9EF8u || mode == 0x018D9EB0u) && ++told <= 40000u)
+                std::fprintf(stderr, "[vr-key] game frame %llu: mode %04x, key %u raised by %08x\n", static_cast<unsigned long long>(g_body.frames), mode & 0xFFFFu, bit, ra);
+        }
+        g_setKeyOriginal(rdram, ctx, runtime);
+    }
     void hoistCount(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         ++g_sword.gameHoists;
@@ -2806,6 +4004,7 @@ namespace
             const char *lost;
         } hooks[] = {{kSightDoit, &g_sword.sightOriginal, sightHook, "the raised sword's light and the bow's aim follow the stick, not the hand"},
                      {kArrowSetup, &g_bow.arrowOriginal, arrowHook, "an arrow flies the game's way, not along the hands"},
+                     {kSetMarker, &g_marker.original, markerHook, "the bow's mark and the sword's light follow the game's hidden camera"},
                      {kArrowStart, &g_bow.startOriginal, bowStartCount, "the game's bow draws are not counted"},
                      {kScrWeaponSword, &g_sword.attackOriginal, attackCount, "the game's sword attacks are not counted"},
                      {kScrAccumulate, &g_sword.chargeOriginal, chargeCount, "the game's stab charges are not counted"},
@@ -2817,6 +4016,21 @@ namespace
                 if (runtime->hasFunction(g_seen[i].fn))
                     g_seen[i].original = runtime->lookupFunction(g_seen[i].fn), runtime->registerFunction(g_seen[i].fn, mine[i]);
         }
+        if (runtime->hasFunction(kBlow) && runtime->hasFunction(kResetPower))
+        {
+            g_blowOriginal = runtime->lookupFunction(kBlow), runtime->registerFunction(kBlow, blowHook);
+            g_resetOriginal = runtime->lookupFunction(kResetPower), runtime->registerFunction(kResetPower, resetPowerHook);
+        }
+        else
+            std::fprintf(stderr, "[vr-sword] MISSING the blow's routine at 0x%08x: STAB_POWER does nothing\n", kBlow);
+        if (runtime->hasFunction(kTwoBoneRay))
+            g_find.original = runtime->lookupFunction(kTwoBoneRay), runtime->registerFunction(kTwoBoneRay, twoBoneRayHook);
+        else
+            std::fprintf(stderr, "[vr-sword] MISSING the game's routine at 0x%08x: a stab whose line misses the fur is lost\n", kTwoBoneRay);
+        if (std::getenv("SOTC_VR_TEST_FIND_MISS") && runtime->hasFunction(kGeoAttr))
+            g_geoAttrOriginal = runtime->lookupFunction(kGeoAttr), runtime->registerFunction(kGeoAttr, geoAttrHook);
+        if (std::getenv("SOTC_VR_TEST_KEYS") && runtime->hasFunction(kSetKey))
+            g_setKeyOriginal = runtime->lookupFunction(kSetKey), runtime->registerFunction(kSetKey, setKeyHook);
         for (const Hook &h : hooks)
             if (runtime->hasFunction(h.fn))
             {
@@ -2838,6 +4052,186 @@ namespace
                      static_cast<unsigned long long>(w.refused[5]), static_cast<unsigned long long>(w.reaches), static_cast<unsigned long long>(w.gameAttacks), static_cast<unsigned long long>(w.gameCharges), static_cast<unsigned long long>(w.gameHoists));
     }
 
+    // The colossus's life, by the game's own count (SCRGetBossWork: +64 the most, +68 now, the two numbers its scripts
+    // ask about; +16 the table of its weak points, +84 how many, +232 what each has taken): a line whenever it changes, so that a log says whether a
+    // blow hurt it and by how much, not only that it landed. Reads only.
+    constexpr uint32_t kGetBossWork = 0x01378AF0u;
+    // ---- where the colossus is, for the lock while riding (RIDE_LOCK) ----
+    // The point the game's own lock-on camera looks at: the place of the colossus's focus node. Asked of the game's own
+    // routines on a copy of the registers. The game's lock-on itself (L1) is not used: on Agro the stick goes by the
+    // game's camera, and with that camera on the colossus "forward" would no more be forward.
+    struct BossLook { V3 at; uint64_t frame = 0, asked = 0; bool have = false, dead = false; } g_look;
+    double lookOff(V3 from, V3 way) { return g_look.have ? std::acos(std::clamp(dot(unit(g_look.at - from), way), -1.0, 1.0)) * 180.0 / kPi : -1.0; }
+    void bossLook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool test = std::getenv("SOTC_VR_TEST_BOSS") != nullptr;
+        constexpr uint32_t getBoss = 0x013439B0u, focusNode = 0x01100BD8u, nodePlace = 0x0107F720u;
+        if ((!g_body.rideWas && !test) || !native_vr::settings().rideLock || g_body.frames % 2u != 0u || !runtime->hasFunction(getBoss) || !runtime->hasFunction(focusNode) || !runtime->hasFunction(nodePlace))
+            return;
+        const uint32_t player = raw32(kPlayerPointer);
+        if (!inRam(player, 0xA00u) || !inRam(raw32(player + kPlayerMatrices), 0x40u))
+            return;
+        ++g_look.asked;
+        R5900Context own = *ctx;
+        if (!guestCall(rdram, own, runtime, getBoss))
+            return;
+        const uint32_t boss = GPR_U32(&own, 2);
+        if (!inRam(boss, 0xA00u) || !inRam(raw32(boss + kPlayerMatrices), 0x40u))
+            return void(g_look.have = false);
+        const uint32_t skeleton = raw32(boss + 0x90u + 1872u);
+        if (!inRam(skeleton, 0x20u))
+            return void(g_look.have = false);
+        R5900Context ask = *ctx;
+        SET_GPR_U32(&ask, 4, skeleton + 16u);
+        if (!guestCall(rdram, ask, runtime, focusNode))
+            return;
+        const uint32_t node = GPR_U32(&ask, 2);
+        R5900Context place = *ctx;
+        const uint32_t sp = (GPR_U32(ctx, 29) - 0x60u) & ~15u, out = sp + 0x20u; // (room of its own under the stack's end)
+        if (!inRam(sp - 0x400u, 0x480u))
+            return;
+        SET_GPR_U32(&place, 29, sp);
+        SET_GPR_U32(&place, 4, out);
+        SET_GPR_U32(&place, 5, boss);
+        SET_GPR_U32(&place, 6, node);
+        if (!guestCall(rdram, place, runtime, nodePlace) || GPR_U32(&place, 2) != 1u)
+            return;
+        const V3 at{real(out), real(out + 4u), real(out + 8u)};
+        if (finite(at) && length(at) < 1e5)
+            g_look.at = at, g_look.frame = g_body.frames, g_look.have = true;
+        if (test && g_look.asked % 60u == 1u)
+            std::fprintf(stderr, "[vr-boss] game frame %llu: the focus node %u is at %.2f %.2f %.2f\n", static_cast<unsigned long long>(g_body.frames), node, at.x, at.y, at.z);
+    }
+    // ---- the burning stick of the eleventh colossus (the game's weapon 9) ----
+    // His script work (GetSCRCharaAIWorkPtr) has the weapon in hand at +112 and, for the stick: +132 how long it burns, +136 how long it has
+    // burnt, +148 alight, +149 going out. What the colossus's script asks (SCRConditionPlayerTorch) is weapon 9 and alight.
+    struct Torch { uint32_t work = 0; bool have = false, lit = false; double burnt = 0, burns = 0; } g_torch;
+    void torchFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        constexpr uint32_t firstObj = 0x0137C348u, players = 0x01465900u, workOf = 0x013CFAE8u, getWeapon = 0x013B4B28u, attach = 0x013B6538u;
+        // tests: SOTC_VR_TEST_TORCH=<tick>[,<tick>[,<seconds>]]: the stick is put in his hand by the game's own routine, then lit by it
+        static const char *arg = std::getenv("SOTC_VR_TEST_TORCH");
+        static int step = 0;
+        const bool holds = raw32(kSelectWeapon) == 9u;
+        if (!holds && (!arg || step > 0))
+            return void(g_torch = Torch{});
+        if (!runtime->hasFunction(firstObj) || !runtime->hasFunction(workOf))
+            return;
+        R5900Context own = *ctx;
+        SET_GPR_U32(&own, 4, players);
+        if (!guestCall(rdram, own, runtime, firstObj))
+            return;
+        const uint32_t him = GPR_U32(&own, 2);
+        if (!inRam(him, 0x40u))
+            return;
+        R5900Context ask = *ctx;
+        SET_GPR_U32(&ask, 4, him);
+        if (!guestCall(rdram, ask, runtime, workOf))
+            return;
+        const uint32_t work = GPR_U32(&ask, 2);
+        if (!inRam(work, 0xE00u))
+            return;
+        if (arg)
+        {
+            static const uint64_t at = std::strtoull(arg, nullptr, 10);
+            static const char *c1 = std::strchr(arg, ','), *c2 = c1 ? std::strchr(c1 + 1, ',') : nullptr;
+            static const uint64_t lightAt = c1 ? std::strtoull(c1 + 1, nullptr, 10) : ~0ull;
+            const uint64_t tick = ps2_stats::vblanks.load(std::memory_order_relaxed);
+            if (step == 0 && tick >= at && runtime->hasFunction(getWeapon))
+            {
+                step = 1;
+                // (as SCRPlayerPickUp does it: the two flags that say he has the stick, then the weapon)
+                for (const uint32_t flag : {0x0134F998u, 0x0134E530u})
+                {
+                    R5900Context set = *ctx;
+                    SET_GPR_U32(&set, 4, 16u);
+                    if (!runtime->hasFunction(flag) || !guestCall(rdram, set, runtime, flag))
+                        std::fprintf(stderr, "[vr-test] the stick: its flag routine %08x was not run\n", flag);
+                }
+                R5900Context give = *ctx;
+                SET_GPR_U32(&give, 4, 9u);
+                const bool ok = guestCall(rdram, give, runtime, getWeapon);
+                std::fprintf(stderr, "[vr-test] game frame %llu: the stick is given (%d): weapon word %u, in the work %u, its object %08x\n", static_cast<unsigned long long>(g_body.frames), ok ? 1 : 0,
+                             raw32(kSelectWeapon), raw32(work + 112u), raw32(work + 120u));
+            }
+            else if (step == 1 && tick >= lightAt && holds && runtime->hasFunction(attach))
+            {
+                step = 2;
+                R5900Context light = *ctx;
+                SET_GPR_U32(&light, 4, him);
+                light.f[12] = c2 ? static_cast<float>(std::atof(c2 + 1)) : 60.0f;
+                const bool ok = guestCall(rdram, light, runtime, attach);
+                std::fprintf(stderr, "[vr-test] game frame %llu: the stick is lit (%d)\n", static_cast<unsigned long long>(g_body.frames), ok ? 1 : 0);
+            }
+        }
+        const bool lit = raw32(kSelectWeapon) == 9u && (raw32(work + 148u) & 0xFFu) != 0u;
+        if (lit && !g_torch.lit && g_body.first)
+            native_vr::pulse(1, 0.6f, 0.15); // (it has caught fire)
+        // (tests: where the game's own routine, the one the fires ask, has his right hand, against the controller's)
+        constexpr uint32_t nodeAt = 0x010B63F8u;
+        if (arg && holds && g_body.frames % 30u == 0u && runtime->hasFunction(nodeAt) && g_arm[1].weight > 0.5)
+        {
+            R5900Context q = *ctx;
+            const uint32_t sp = (GPR_U32(ctx, 29) - 0x60u) & ~15u;
+            SET_GPR_U32(&q, 29, sp), SET_GPR_U32(&q, 4, sp + 0x20u), SET_GPR_U32(&q, 5, sp + 0x30u), SET_GPR_U32(&q, 6, him), SET_GPR_U32(&q, 7, 0x10000u), SET_GPR_U32(&q, 8, 1u);
+            if (inRam(sp - 0x400u, 0x480u) && guestCall(rdram, q, runtime, nodeAt))
+            {
+                const V3 a{real(sp + 0x20u), real(sp + 0x24u), real(sp + 0x28u)}, c{real(sp + 0x30u), real(sp + 0x34u), real(sp + 0x38u)}, g = g_arm[1].target;
+                std::fprintf(stderr, "[vr-torch] game frame %llu: the game's hand node: %.3f %.3f %.3f / %.3f %.3f %.3f; the controller %.3f %.3f %.3f (%.2f or %.2f apart)\n",
+                             static_cast<unsigned long long>(g_body.frames), a.x, a.y, a.z, c.x, c.y, c.z, g.x, g.y, g.z, length(a - g), length(c - g));
+            }
+        }
+        if (holds && (!g_torch.have || lit != g_torch.lit))
+            std::fprintf(stderr, "[vr-torch] game frame %llu: he holds the stick, %s (burnt %.1f of %.1f)\n", static_cast<unsigned long long>(g_body.frames), lit ? "alight" : "not alight",
+                         real(work + 136u), real(work + 132u));
+        g_torch.work = work, g_torch.have = holds, g_torch.lit = lit, g_torch.burnt = real(work + 136u), g_torch.burns = real(work + 132u);
+    }
+    void bossLife(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const uint32_t getBoss = 0x013439B0u;
+        static uint32_t was = 0;
+        static float lifeWas = -1.0f;
+        static uint64_t told = 0;
+        if (g_body.frames % 10u != 0u || !runtime->hasFunction(getBoss) || !runtime->hasFunction(kGetBossWork))
+            return;
+        const uint32_t player = raw32(kPlayerPointer);
+        if (!inRam(player, 0xA00u) || !inRam(raw32(player + kPlayerMatrices), 0x40u))
+            return;
+        R5900Context own = *ctx;
+        if (!guestCall(rdram, own, runtime, getBoss))
+            return;
+        const uint32_t boss = GPR_U32(&own, 2);
+        if (!inRam(boss, 0xA00u))
+        {
+            was = 0;
+            return;
+        }
+        R5900Context ask = *ctx;
+        SET_GPR_U32(&ask, 4, boss);
+        if (!guestCall(rdram, ask, runtime, kGetBossWork))
+            return;
+        const uint32_t work = GPR_U32(&ask, 2);
+        if (!inRam(work, 0x100u))
+            return;
+        const float most = static_cast<float>(real(work + 64u)), life = static_cast<float>(real(work + 68u));
+        g_look.dead = std::isfinite(life) && std::isfinite(most) && most > 0.0f && life <= 0.0f;
+        if (!std::isfinite(most) || !std::isfinite(life) || (work == was && life == lifeWas))
+            return;
+        if (++told <= 600u)
+        {
+            std::fprintf(stderr, "[vr-boss] game frame %llu: the colossus's life is %.2f of %.2f", static_cast<unsigned long long>(g_body.frames), life, most);
+            if (work == was)
+                std::fprintf(stderr, " (%+.2f)", life - lifeWas);
+            const uint32_t n = std::min(raw32(work + 84u), 32u), taken = raw32(work + 232u);
+            std::fprintf(stderr, "; %u places that can be hurt", n);
+            if (inRam(taken, 0x200u))
+                for (uint32_t i = 0; i < n; ++i)
+                    std::fprintf(stderr, " %.1f", real(taken + 8u * i + 40u));
+            std::fprintf(stderr, "\n");
+        }
+        was = work, lifeWas = life;
+    }
+
     // ---- tests: SOTC_VR_TEST_WALK=<x>,<z>@<tick>[;<x>,<z>...] walks him (the stick, as the player's) to each place in turn ----
     double headYaw();
     bool holdMode(uint32_t mode);
@@ -2845,6 +4239,25 @@ namespace
     constexpr uint32_t kGetBoss = 0x013439B0u;
     uint32_t g_boss = 0;
     bool g_wantBoss = false;
+    // How far he is from the nearest bone of the colossus (EARLY_CATCH); 1e9 with none about
+    uint32_t g_bossNow() { return g_boss; }
+    double colossusFar(const Player &p)
+    {
+        g_wantBoss = true;
+        double best = 1e9;
+        if (!p.ok || !inRam(g_boss, 0xA00u))
+            return best;
+        const uint32_t matrices = raw32(g_boss + kPlayerMatrices);
+        for (uint32_t i = 0; i < 80u && inRam(matrices + i * 0x40u, 0x40u); ++i)
+        {
+            const Mat m = loadMat(matrices + i * 0x40u);
+            const double lx = length(m.x), ly = length(m.y), lz = length(m.z);
+            if (!finite(m.t) || !(lx > 0.5 && lx < 2.0 && ly > 0.5 && ly < 2.0 && lz > 0.5 && lz < 2.0))
+                break;
+            best = std::min(best, length(m.t - p.root));
+        }
+        return best;
+    }
     void testWalk(const Player &p)
     {
         static const char *walk = std::getenv("SOTC_VR_TEST_WALK");
@@ -2947,6 +4360,50 @@ namespace
         const V3 dir = go * (1.0 / far), view = turnLeft(g_body.fwd, headYaw());
         native_vr::holdStick(true, static_cast<float>(dot(dir, right(view))), static_cast<float>(dot(dir, view)));
     }
+    // ---- tests: SOTC_VR_TEST_STICK=<tick>:<x>,<f>+<frames>[;<x>,<f>+<frames>...] the left stick, as the player holds it
+    // (right, and forward), one stretch after the other; a [vr-stick] line every 6th frame says where the head looks,
+    // where the stick points, where the game's camera looks, where he himself faces and which way he goes (degrees) ----
+    void testStick(const Player &p)
+    {
+        static const char *at = std::getenv("SOTC_VR_TEST_STICK");
+        static unsigned long long from = 0, left = 0;
+        static float x = 0, f = 0;
+        static bool begun = false;
+        static V3 last;
+        if (!at || !p.ok)
+            return;
+        if (!begun)
+        {
+            char *end = nullptr;
+            from = std::strtoull(at, &end, 10);
+            at = *end == ':' ? end + 1 : "", begun = true;
+        }
+        if (ps2_stats::vblanks.load(std::memory_order_relaxed) < from)
+            return;
+        if (left == 0 && *at)
+        {
+            char *end = nullptr;
+            x = std::strtof(at, &end), f = *end == ',' ? std::strtof(end + 1, &end) : 0.0f;
+            left = *end == '+' ? std::strtoull(end + 1, &end, 10) : 60ull;
+            at = *end == ';' ? end + 1 : "";
+        }
+        else if (left == 0)
+            x = f = 0.0f;
+        else
+            --left;
+        native_vr::holdStick(true, x, f);
+        if (g_body.frames % 6u != 0u)
+            return;
+        const auto world = [](V3 d) { return length(level(d)) > 1e-4 ? leftOf(V3{0, 0, -1}, unit(level(d))) * 180.0 / kPi : 999.0; };
+        const uint32_t own = raw32(p.object + kPlayerRootQuat);
+        V3 ax, ay, az;
+        if (inRam(own, 16u))
+            axesOf(Quat{-real(own), -real(own + 4u), -real(own + 8u), real(own + 12u)}, ax, ay, az);
+        const V3 view = turnLeft(g_body.fwd, headYaw()), push = view * f + right(view) * x, went = p.root - last;
+        last = p.root;
+        std::fprintf(stderr, "[vr-stick] %llu mode %04x stick %.1f %.1f: looks %.0f, stick to %.0f, camera %.0f, faces %.0f, goes %.0f at %.3f, y %.2f, place %.1f %.1f\n", static_cast<unsigned long long>(g_body.frames),
+                     raw32(p.object + 0x7E0u) & 0xFFFFu, x, f, world(view), world(push), world(g_body.camF), world(az), world(went), length(level(went)) / 6.0, p.root.y, p.root.x, p.root.z);
+    }
     // ---- tests: SOTC_VR_TEST_STAB=<frames>[,hold] presses Square as a stab needs it, by the game's own state: once when he
     // holds on at rest (the sword goes back), again after <frames> with the sword back. "hold": Square is kept down
     // for those frames and let go, instead of pressed twice. ----
@@ -2960,8 +4417,8 @@ namespace
         static int idle = 0, back = 0;
         static uint64_t pressedAt = 0;
         const uint32_t mode = raw32(p.object + 0x7E0u);
-        idle = mode == 0x018D9EB0u ? idle + 1 : 0;
-        back = mode == 0x018D9EF8u ? back + 1 : 0;
+        idle = mode == 0x018D9EB0u || mode == 0x018D9DD8u ? idle + 1 : 0;
+        back = mode == 0x018D9EF8u || mode == 0x018D9DF0u ? back + 1 : 0;
         if (hold)
         {
             static int down = 0;
@@ -3008,8 +4465,12 @@ namespace
             if (*end == ',')
                 sf = std::strtof(end + 1, &end);
         }
+        // (SOTC_VR_TEST_MEASURE_FLAT=1: only until he clings to level fur, 9dd8)
+        static const bool untilFlat = std::getenv("SOTC_VR_TEST_MEASURE_FLAT") != nullptr;
+        static bool wasFlat = false;
+        wasFlat = wasFlat || flatMode(raw32(p.object + 0x7E0u));
         if (sx != 0.0f || sf != 0.0f)
-            native_vr::holdStick(true, sx, sf);
+            native_vr::holdStick(!(untilFlat && wasFlat), sx, sf);
         struct Row
         {
             uint32_t mode = 0;
@@ -3304,6 +4765,25 @@ namespace
                                  d[2], moved, raw32(object + 0x7E0u));
             }
         }
+        // SOTC_VR_TEST_TRACE=<frames>: his place, control mode and the colossus's highest bone every so many frames
+        if (static const int every = std::atoi(std::getenv("SOTC_VR_TEST_TRACE") ? std::getenv("SOTC_VR_TEST_TRACE") : "0"); every > 0 && g_ram && inRam(raw32(kPlayerPointer), 0x800u) && vb % static_cast<uint64_t>(every) == 0u)
+        {
+            const uint32_t object = raw32(kPlayerPointer);
+            double high = -1e9;
+            V3 hb{};
+            const uint32_t matrices = inRam(g_boss, 0xA00u) ? raw32(g_boss + kPlayerMatrices) : 0u;
+            for (int i = 0; matrices && i < 80 && inRam(matrices + static_cast<uint32_t>(i) * 0x40u, 0x40u); ++i)
+            {
+                const Mat m = loadMat(matrices + static_cast<uint32_t>(i) * 0x40u);
+                const double lx = length(m.x), ly = length(m.y), lz = length(m.z);
+                if (!finite(m.t) || !(lx > 0.5 && lx < 2.0 && ly > 0.5 && ly < 2.0 && lz > 0.5 && lz < 2.0))
+                    break;
+                if (m.t.y > high)
+                    high = m.t.y, hb = m.t;
+            }
+            std::fprintf(stderr, "[vr-trace] tick %llu: he is at %.2f %.2f %.2f, control mode %08x; the colossus's highest bone at %.2f %.2f %.2f\n", static_cast<unsigned long long>(vb),
+                         real(object + kPlayerPos), real(object + kPlayerPos + 4u), real(object + kPlayerPos + 8u), raw32(object + 0x7E0u), hb.x, hb.y, hb.z);
+        }
         // SOTC_VR_TEST_PLACE=<x>,<y>,<z>@<tick>+<ticks>[;...]: his place written every frame for that long (the
         // world has the time to load round him), then left to the game.
         static const char *places = std::getenv("SOTC_VR_TEST_PLACE");
@@ -3312,9 +4792,33 @@ namespace
             const uint32_t object = raw32(kPlayerPointer);
             char *end = nullptr;
             float f[3];
-            f[0] = std::strtof(places, &end);
-            f[1] = *end == ',' ? std::strtof(end + 1, &end) : 0.0f;
-            f[2] = *end == ',' ? std::strtof(end + 1, &end) : 0.0f;
+            // ("top@<tick>+<ticks>": over the colossus's highest bone, 0.6 units up, followed as it moves - a place
+            // standing on its head or back, for the tests of a grab at the feet)
+            const bool top = std::strncmp(places, "top", 3) == 0;
+            if (top)
+            {
+                const float up = std::strtof(places + 3, &end); // ("top3@..." 3 units up; "top@..." 0.6)
+                f[0] = f[1] = f[2] = 0.0f;
+                double high = -1e9;
+                const uint32_t matrices = inRam(g_boss, 0xA00u) ? raw32(g_boss + kPlayerMatrices) : 0u;
+                for (int i = 0; matrices && i < 80 && inRam(matrices + static_cast<uint32_t>(i) * 0x40u, 0x40u); ++i)
+                {
+                    const Mat m = loadMat(matrices + static_cast<uint32_t>(i) * 0x40u);
+                    const double lx = length(m.x), ly = length(m.y), lz = length(m.z);
+                    if (!finite(m.t) || !(lx > 0.5 && lx < 2.0 && ly > 0.5 && ly < 2.0 && lz > 0.5 && lz < 2.0))
+                        break;
+                    if (m.t.y > high)
+                        high = m.t.y, f[0] = static_cast<float>(m.t.x), f[1] = static_cast<float>(m.t.y + (up > 0.0f ? up : 0.6f)), f[2] = static_cast<float>(m.t.z);
+                }
+                if (high < -1e8)
+                    f[1] = real(object + kPlayerPos + 4u), f[0] = real(object + kPlayerPos), f[2] = real(object + kPlayerPos + 8u);
+            }
+            else
+            {
+                f[0] = std::strtof(places, &end);
+                f[1] = *end == ',' ? std::strtof(end + 1, &end) : 0.0f;
+                f[2] = *end == ',' ? std::strtof(end + 1, &end) : 0.0f;
+            }
             const unsigned long long at = *end == '@' ? std::strtoull(end + 1, &end, 10) : 0ull;
             const unsigned long long length = *end == '+' ? std::strtoull(end + 1, &end, 10) : 1ull;
             if (vb >= at)
@@ -3405,6 +4909,54 @@ namespace
                              static_cast<unsigned long long>(vb), raw32(p.object + kPlayerHorse));
             }
             const uint64_t k = b.frames - mountedAt;
+            // (SOTC_VR_TEST_MOUNT_PLAIN=<stick>[,<spur every n frames>[,<until frame>]]: the stick ahead by that much and no more; no spur unless asked for)
+            static const char *plain = std::getenv("SOTC_VR_TEST_MOUNT_PLAIN");
+            if (plain)
+            {
+                char *end = nullptr;
+                const float ahead = std::strtof(plain, &end);
+                const uint64_t every = *end == ',' ? std::strtoull(end + 1, &end, 10) : 0u, until = *end == ',' ? std::strtoull(end + 1, nullptr, 10) : ~0ull;
+                native_vr::holdStick(k >= 60u && ahead != 0.0f, 0.0f, ahead);
+                if (every && k >= 60u && k < until && k % every == 0u)
+                    native_vr::pressButtons(native_vr::kCross, 0.12);
+                return;
+            }
+            // (SOTC_VR_TEST_MOUNT_SAVE=<slot>: a state from the saddle, for the riding tests)
+            static const char *slot = std::getenv("SOTC_VR_TEST_MOUNT_SAVE");
+            if (k == 150u && slot && *slot)
+            {
+                _putenv_s("PS2X_INPUT_SCRIPT", "");
+                const bool ok = savestates::tryRequest(savestates::Action::Save, std::atoi(slot));
+                std::fprintf(stderr, "[vr-test] game frame %llu: in the saddle: a state to slot %s %s\n", static_cast<unsigned long long>(b.frames), slot, ok ? "asked for" : "refused");
+                slot = "";
+            }
+            // (SOTC_VR_TEST_MOUNT_TO=<x>,<z>: he rides that way over the ground, spurring all the time, and stays up)
+            if (static const char *to = std::getenv("SOTC_VR_TEST_MOUNT_TO"); to)
+            {
+                V3 at, f;
+                char *end = nullptr;
+                const double tx = std::strtod(to, &end), tz = *end == ',' ? std::strtod(end + 1, &end) : 0.0;
+                const uint64_t from = *end == ',' ? std::strtoull(end + 1, nullptr, 10) : 60u; // (a third number: from that frame on)
+                if (!horseNow(at, f) || (k < from && from <= 60u))
+                    return;
+                if (k < from)
+                {
+                    const bool go = k >= 180u;
+                    native_vr::holdStick(go, go && k >= 480u && k < 600u ? 0.7f : 0.0f, go ? 1.0f : 0.0f);
+                    if (go && k % 30u == 0u)
+                        native_vr::pressButtons(native_vr::kCross, 0.12);
+                    if (k % 60u == 0u)
+                        std::fprintf(stderr, "[vr-test] riding: he is at %.1f %.1f %.1f\n", at.x, at.y, at.z);
+                    return;
+                }
+                const double off = leftOf(f, unit(V3{tx, 0, tz})), a = std::clamp(off, -0.9, 0.9);
+                native_vr::holdStick(true, static_cast<float>(-std::sin(a)), static_cast<float>(std::cos(a)));
+                if (k % 24u == 0u)
+                    native_vr::pressButtons(native_vr::kCross, 0.12);
+                if (k % 60u == 0u)
+                    std::fprintf(stderr, "[vr-test] riding: he is at %.1f %.1f %.1f, %.0f deg off the way asked for\n", at.x, at.y, at.z, off * 180.0 / kPi);
+                return;
+            }
             const bool go = k >= 180u && k < 780u;
             native_vr::holdStick(go, go && k >= 480u && k < 600u ? 0.7f : 0.0f, go ? 1.0f : 0.0f);
             if (go && k % 30u == 0u)
@@ -3432,11 +4984,17 @@ namespace
         const V3 side = level(hx);
         const V3 flankA = hp + side * 1.1, flankB = hp - side * 1.1;
         const V3 flank = length(level(flankA - p.root)) < length(level(flankB - p.root)) ? flankA : flankB;
-        const V3 toHorse = hp - p.root, toFlank = flank - p.root;
+        // (at his head or tail the way to the flank goes through him: out to the side first)
+        const V3 along = level(hz), off = p.root - hp;
+        const double lat = dot(off, side), lon = dot(off, along);
+        const bool round = std::fabs(lat) < 1.0 && std::fabs(lon) > 0.5 && std::fabs(lon) < 4.0;
+        const V3 toHorse = hp - p.root, toFlank = round ? side * (lat < 0 ? -2.0 : 2.0) : flank - p.root;
         const double dh = length(V3{toHorse.x, 0, toHorse.z}), df = length(V3{toFlank.x, 0, toFlank.z});
         static bool atFlank = false;
-        if (df < 0.35)
+        if (df < 0.35 && !round)
             atFlank = true;
+        if (round)
+            atFlank = false;
         if (dh > 3.0)
             atFlank = false;
         // (up on the horse's back by a jump, his root above the horse's: down again, away from it)
@@ -3449,7 +5007,9 @@ namespace
         // and ride-4, where its control mode went to standing a few frames before; walking, or a step away, it is a jump)
         static uint64_t pressed = 0;
         static int still = 0;
-        const bool close = atFlank && !onTop && dh < 0.80; // (from further off Triangle is a jump: run ride-6)
+        static int beside = 0; // (next to him for three quarters of a second and still not at the flank's point: tried from there)
+        beside = !onTop && dh < 1.25 ? beside + 1 : 0;
+        const bool close = !onTop && ((atFlank && dh < 0.80) || (!round && dh < 1.25 && beside % 120 >= 45)); // (from further off Triangle is a jump: run ride-6)
         still = close && raw32(p.object + 0x7E0u) == 0x018D99D0u ? still + 1 : 0;
         const double push = close ? 0.0 : 1.0;
         native_vr::holdStick(true, static_cast<float>(dot(go, right(view)) * push), static_cast<float>(dot(go, view) * push));
@@ -3551,19 +5111,24 @@ namespace
             b.rideWas = ride, b.rideEver = true, b.rideSince = now, b.rideFaced = false, b.horseHave = false;
             if (ride)
                 b.horse = raw32(p.object + kPlayerHorse), b.seatHave = false, ++b.rides;
-            std::fprintf(stderr, "[vr-ride] game frame %llu: he %s (control mode %08x): the view glides %s, the picture is dark while he climbs\n", static_cast<unsigned long long>(b.frames),
+            std::fprintf(stderr, "[vr-ride] game frame %llu: he %s (control mode %08x): the view glides %s\n", static_cast<unsigned long long>(b.frames),
                          ride ? "gets on the horse" : "gets off the horse", raw32(p.object + 0x7E0u), ride ? "to its place over the horse" : "back to his head");
         }
         const double since = now - b.rideSince;
-        // The picture is dark (RIDE_FADE) while he climbs on (control mode 018da168, about 1.9 s) or off (018d9d00,
+        // RIDE_FADE (off): the picture is dark while he climbs on (control mode 018da168, about 1.9 s) or off (018d9d00,
         // about 1 s) and for a quarter second after, 3 s at most: the view glides between his head and the seat
-        // then, through his own swinging body (pictures of run ride-7).
+        // then, through his own swinging body (pictures of run ride-7). Until 2026-12-23 it was dark always, and a leap from
+        // Agro to a colossus was made blind: "when we get on and jump off, we are blinded" (a player at the fourth). Now his
+        // body is left out of the picture for that time, all but the arms, and the view is brought to him sooner in a leap (9c40):
+        // in half a second he was seen flying off ahead (run ag-leap).
         const uint32_t mode = raw32(p.object + 0x7E0u);
         static double darkUntil = 0;
         if (b.rideEver && since < 3.0 && (since < 0.3 || mode == 0x018DA168u || mode == 0x018D9D00u))
             darkUntil = now + 0.25;
         native_vr::setDim(b.rideEver && since < 3.25 && now < darkUntil ? s.rideFade : 0.0f);
-        const double step = dt / (ride ? 0.9 : 0.5);
+        const bool leap = !ride && mode == 0x018D9C40u;
+        g_rideSwing = b.rideEver && since < 3.25 && (since < (ride ? 1.0 : 0.6) || mode == 0x018DA168u || mode == 0x018D9D00u || mode == 0x018D9C40u);
+        const double step = dt / (ride ? 0.9 : leap ? 0.2 : 0.5);
         b.rideW = std::clamp(b.rideW + (ride ? step : -step), 0.0, 1.0);
         V3 hp, f;
         if (!ride || !horseNow(hp, f))
@@ -3574,6 +5139,31 @@ namespace
             b.seat = local, b.seatHave = true;
         else
             b.seat = b.seat + (local - b.seat) * (1.0 - std::exp(-dt / 0.5));
+        // (tests: SOTC_VR_TEST_SEAT=1: where his head is, where the view is, and the horse's bones nearest to it, in the horse's frame)
+        if (static const bool tell = std::getenv("SOTC_VR_TEST_SEAT") != nullptr; tell && b.frames % 3u == 0u)
+        {
+            const uint32_t hm = raw32(b.horse + kPlayerMatrices);
+            int best = -1;
+            double least = 1e9;
+            V3 bl, top{0, -1e9, 0};
+            int topAt = -1;
+            for (uint32_t i = 0; i < 80u && inRam(hm + i * 0x40u, 0x40u); ++i)
+            {
+                const V3 q = bonePos(hm, i) - hp, l{dot(q, right(f)), q.y, dot(q, f)};
+                if (!finite(q) || length(q) > 5.0)
+                    continue;
+                if (l.y > top.y)
+                    top = l, topAt = static_cast<int>(i);
+                const double n = length(l - b.seat);
+                if (n < least)
+                    least = n, best = static_cast<int>(i), bl = l;
+            }
+            static V3 was = hp;
+            const double sp = length(V3{hp.x - was.x, 0, hp.z - was.z}) / 3.0;
+            was = hp;
+            std::fprintf(stderr, "[vr-seat] game frame %llu mode %04x speed %.3f; his head %.2f %.2f %.2f; the seat %.2f %.2f %.2f; the horse's bone %d nearest, %.2f from it, at %.2f %.2f %.2f; its highest %d at %.2f %.2f %.2f\n",
+                         static_cast<unsigned long long>(b.frames), mode & 0xFFFFu, sp, local.x, local.y, local.z, b.seat.x, b.seat.y, b.seat.z, best, least, bl.x, bl.y, bl.z, topAt, top.x, top.y, top.z);
+        }
         // The horse's heading, slowed. Half a second after he is up the view is turned so the head looks along the
         // horse; from then the play space turns as the horse turns (RIDE_TURN). On the horse the left stick reaches
         // the game as it is held, not turned by the head's way: he can look about freely while the stick steers (as
@@ -3589,6 +5179,80 @@ namespace
         {
             b.rideFaced = true;
             b.rideYaw0 = s.rideTurn ? headYaw() : leftOf(b.fwd, b.horseFwd); // (the head will look along the horse)
+        }
+        // RIDE_LOCK: the right stick pushed up turns the view to the colossus and keeps it there, whichever way Agro
+        // goes; pushed up again (or the colossus gone, or dead) the view looks along Agro again. The left stick rides
+        // as before. The first turn is made at once with snap turning, else at the smooth turn's speed.
+        {
+            static bool armed = false, on = false, swing = false;
+            static double yaw = 0;
+            static V3 way;
+            static uint64_t times = 0, told = 0;
+            static const char *test = std::getenv("SOTC_VR_TEST_LOCK");       // (tests: <tick>[,<tick>...]: the stick pushed up then)
+            static const char *testAt = std::getenv("SOTC_VR_TEST_LOCK_AT"); // (tests: <x>,<z>: a point that far from the horse as it is at the first push)
+            static V3 testPoint;
+            static bool testHave = false;
+            const double up = native_vr::upStick(), x = native_vr::turnStick();
+            bool fresh = armed && up > 0.75 && std::fabs(x) < 0.4;
+            if (up < 0.3)
+                armed = true;
+            if (fresh)
+                armed = false;
+            if (test && *test && ps2_stats::vblanks.load(std::memory_order_relaxed) >= std::strtoull(test, nullptr, 10))
+                fresh = true, test = std::strchr(test, ',') ? std::strchr(test, ',') + 1 : "";
+            if (testAt && fresh && !testHave)
+            {
+                char *end = nullptr;
+                const double tx = std::strtod(testAt, &end), tz = *end == ',' ? std::strtod(end + 1, nullptr) : 0.0;
+                testPoint = hp + V3{tx, 0, tz}, testHave = true;
+            }
+            const bool have = testHave || (g_look.have && !g_look.dead && b.frames - g_look.frame < 60u);
+            const V3 whole = (testHave ? testPoint : g_look.at) - hp, to{whole.x, 0, whole.z}; // (level, its length kept)
+            const auto say = [&](const char *what)
+            {
+                if (++told <= 200u)
+                    std::fprintf(stderr, "[vr-ride] game frame %llu: %s (the colossus %.1f away, %.0f deg left of Agro's way; %llu locks so far)\n", static_cast<unsigned long long>(b.frames), what,
+                                 have ? length(to) : 0.0, have ? leftOf(b.horseFwd, unit(to)) * 180.0 / kPi : 0.0, static_cast<unsigned long long>(times));
+            };
+            if (since < 0.1)
+                on = swing = false;
+            if (s.rideLock && b.rideFaced && fresh && !on)
+            {
+                if (have && length(to) > 2.0)
+                    on = true, swing = true, yaw = headYaw(), way = unit(to), ++times, native_vr::pulse(1, 0.5f, 0.06), say("the view is locked on the colossus");
+                else
+                    say("the right stick up, but no colossus to lock on");
+            }
+            else if (on && (fresh || !have || !s.rideLock))
+                on = false, swing = true, b.rideYaw0 = headYaw(), native_vr::pulse(1, 0.3f, 0.04), say(fresh ? "the lock is let go: the view looks along Agro" : "the colossus is gone: the lock ends");
+            const double most = swing && s.turn == 1 ? 10.0 : (swing ? std::max(90.0, static_cast<double>(s.turnSpeed)) : 180.0) * kPi / 180.0 * dt;
+            if (on)
+            {
+                if (length(to) > 2.0) // (nearer than that its bearing means nothing)
+                {
+                    const V3 m = way + (unit(to) - way) * (1.0 - std::exp(-dt / 0.12));
+                    way = length(m) > 0.2 ? unit(m) : unit(to);
+                }
+                yaw -= userTurn; // (a turn by the right stick is kept, as on Agro without the lock)
+                const double need = leftOf(b.fwd, turnLeft(way, -yaw));
+                b.pendingTurn = std::clamp(need, -most, most);
+                if (std::fabs(need) <= most)
+                    swing = false;
+            }
+            else if (swing && b.rideFaced && s.rideTurn)
+            {
+                b.rideYaw0 -= userTurn;
+                const double need = leftOf(b.fwd, turnLeft(b.horseFwd, -b.rideYaw0));
+                b.pendingTurn = std::clamp(need, -most, most);
+                if (std::fabs(need) <= most)
+                    swing = false;
+            }
+            static const bool each = std::getenv("SOTC_VR_TEST_LOCK") != nullptr;
+            if (each && b.frames % 20u == 0u)
+                std::fprintf(stderr, "[vr-lock] game frame %llu: %s%s; he looks %.0f deg left of the point, %.0f left of Agro's way; %.1f away; view turned %.1f deg this frame\n", static_cast<unsigned long long>(b.frames),
+                             on ? "on" : "off", swing ? ", swinging" : "", have ? leftOf(unit(to), turnLeft(b.fwd, headYaw())) * 180.0 / kPi : 0.0, leftOf(b.horseFwd, turnLeft(b.fwd, headYaw())) * 180.0 / kPi, length(to), b.pendingTurn * 180.0 / kPi);
+            if (on || swing)
+                return native_vr::setStickYaw(true, static_cast<float>(leftOf(b.fwd, b.horseFwd)));
         }
         if (b.rideFaced && s.rideTurn)
         {
@@ -3606,6 +5270,10 @@ namespace
         aim = w.aim;
         return true;
     }
+    // The bow drawn: on foot; in the saddle; in the saddle drawn all the way (after about 34 frames, held for as long as
+    // Square is). Without the last one the string was let go by itself at every full draw on the horse (a player's
+    // video, 2026-12-24: an arrow every 0.8 s; runs hc0, hc1).
+    bool bowDrawn(uint32_t mode) { return mode == 0x018D9B80u || mode == 0x018DA270u || mode == 0x018DA258u; }
     void bowRest()
     {
         Bow &w = g_bow;
@@ -3686,8 +5354,18 @@ namespace
             bowProbe("drawing");
         if (w.drawing)
         {
-            w.lineOn = sep >= (w.lineOn ? 0.12 : 0.16);
-            if (sep >= 0.12)
+            w.lineOn = s.bowArrow || sep >= (w.lineOn ? 0.12 : 0.16);
+            if (s.bowArrow)
+            {
+                // (one way for the hands, the arrow and the shot from the moment the string is taken: the way the bow hand
+                // points while the hands are together, the line between them from 24 cm on, and never a jump from one to
+                // the other)
+                const V3 points = handAsk(L.hand, kArm[0].side, origin).fingers, line = sep > 1e-4 ? unit(playToWorld(d)) : points;
+                const double u = std::clamp((sep - 0.10) / 0.14, 0.0, 1.0), share = u * u * (3.0 - 2.0 * u) * std::clamp((now - w.began) / 0.15, 0.0, 1.0);
+                const V3 mix = points * (1.0 - share) + line * share;
+                w.aim = length(mix) > 0.1 ? unit(mix) : line, w.aimHave = true;
+            }
+            else if (sep >= 0.12)
                 w.aim = unit(playToWorld(d)), w.aimHave = true;
             else if (!w.aimHave)
                 w.aim = handAsk(L.hand, kArm[0].side, origin).fingers; // (not drawn apart yet: the way the bow hand points)
@@ -3695,6 +5373,7 @@ namespace
             w.pull = sep;
             if (!(w.by == 1 ? trig : grip))
             {
+                g_shot = g_line; // (the line of the last frame drawn before the string was let go)
                 w.drawing = w.lineOn = false, w.releasedAt = b.frames, ++w.shots;
                 native_vr::pulse(1, 0.7f, 0.05);
                 native_vr::pulse(0, 0.5f, 0.05);
@@ -3711,7 +5390,7 @@ namespace
         if (w.drawing)
         {
             const uint32_t object = raw32(kPlayerPointer), mode = inRam(object, 0xA00u) ? raw32(object + 0x7E0u) : 0u;
-            const bool drawn = mode == 0x018D9B80u || mode == 0x018DA270u;
+            const bool drawn = bowDrawn(mode);
             w.heldFrames = drawn ? 0u : w.heldFrames + 1u;
             if (!drawn && w.heldFrames >= 10u && w.heldFrames % 12u >= 10u)
             {
@@ -3728,6 +5407,10 @@ namespace
     }
     void bowReport()
     {
+        if (g_pieces.lines || g_marker.sword)
+            std::fprintf(stderr, "[vr-bow] so far: the arrow's line made %llu times; arrows laid on it %llu times, halves of the string %llu, a second arrow left alone %llu; aim points: bow %llu, sword %llu, of them on something %llu, rays cut short %llu\n",
+                         static_cast<unsigned long long>(g_pieces.lines), static_cast<unsigned long long>(g_pieces.arrows), static_cast<unsigned long long>(g_pieces.strings), static_cast<unsigned long long>(g_pieces.second),
+                         static_cast<unsigned long long>(g_marker.bow), static_cast<unsigned long long>(g_marker.sword), static_cast<unsigned long long>(g_marker.hits), static_cast<unsigned long long>(g_marker.lost));
         if (g_body.steadyN)
             std::fprintf(stderr, "[vr-steady] holding on: %llu frames steadied so far; his head moved %.3f a frame on average, the view %.3f (now %.2f from his head, the steadying %.0f %% on)\n",
                          static_cast<unsigned long long>(g_body.steadyN), g_body.steadyIn / static_cast<double>(g_body.steadyN), g_body.steadyOut / static_cast<double>(g_body.steadyN),
@@ -3831,8 +5514,9 @@ namespace
             g_attach.w = 0.0;
             applyTaken();
             native_vr::setDim(0.0f);
+            native_vr::setSkinDark(0.0f), g_skinPush = V3{};
             native_vr::setStickYaw(false, 0.0f);
-            b.rideW = 0, b.rideWas = false;
+            b.rideW = 0, b.rideWas = false, g_rideSwing = false;
             return;
         }
         // the game camera's forward and right in the world (a camera-space direction c is view^T x (sign x c) there)
@@ -4071,6 +5755,7 @@ namespace
                          length(chest) > 0.5 ? leftOf(b.fwd, chest) * 180.0 / kPi : 999.0, dot(d, chest), dot(d, right(chest)), d.y, dot(dh, gaze), dot(dh, right(gaze)),
                          dot(dr, chest), dot(dr, right(chest)), hp[0], hp[1], hp[2], length(drawn));
         }
+        skinStep(p, at, dt); // (for the next frame)
         b.anchor.valid = true;
         b.anchor.pos[0] = static_cast<float>(at.x), b.anchor.pos[1] = static_cast<float>(at.y), b.anchor.pos[2] = static_cast<float>(at.z);
         b.anchor.fwd[0] = static_cast<float>(b.fwd.x), b.anchor.fwd[1] = static_cast<float>(b.fwd.y), b.anchor.fwd[2] = static_cast<float>(b.fwd.z);
@@ -4081,6 +5766,7 @@ namespace
         ++b.firstFrames;
         armsFrame(p, dt, at);
         weaponsFrame(dt, true);
+        stickBodyStep(p, dt);
         climbFrame(dt, p);
         jumpAim(p, dt);
         jumpAfter(p, dt);
@@ -4106,6 +5792,7 @@ namespace
         applyTaken();
         testMount(p);
         testWalk(p);
+        testStick(p);
         testStab(p);
         testMeasure(p);
         onBossStep(p, p.ok && holdMode(raw32(p.object + 0x7E0u)));
@@ -4193,7 +5880,7 @@ namespace
         ProfScope prof(3);
         const Body &b = g_body;
         const int show = native_vr::settings().bodyShow;
-        const bool armsOnly = b.first && (show == 2 || (show == 1 && g_holdsFor > 0.0));
+        const bool armsOnly = b.first && (show >= 2 || (show == 1 && (g_holdsFor > 0.0 || g_rideSwing)));
         const V3 step = b.first ? attachDrawn() : V3{}; // (his body drawn under the view, CLIMB_BODY: see Attach)
         const bool moved = length(step) > 0.0;
         if (!b.first || !(native_vr::settings().hideHead || armsOnly || moved) || lo > kHead * 4u || hi < kHead * 4u + 4u)
@@ -4268,16 +5955,28 @@ namespace
                 // (the rest goes onto the line between the two shoulders, at its middle: any place off that line and what
                 // skin joins the three points is a triangle a hand wide, dark, under the chin - pictures of run ao5)
                 toCam(sl, cl), toCam(sr, cr), toCam((sl + sr) * 0.5, cm);
+                // Only his hands (BODY_SHOW 3; a player's wish, 2026-12-24): the arms go too, each into its own wrist, so
+                // the sleeve closes there, and the trunk with the nearer arm: nothing is left to span from hand to hand.
+                const bool handsOnly = show == 3;
+                float wl[3], wr[3];
+                if (handsOnly)
+                    toCam(bonePos(p.matrices, 16u), wl), toCam(bonePos(p.matrices, 24u), wr);
                 if (finite(sl) && finite(sr))
                     for (uint32_t k = (lo + 3u) / 4u; k * 4u + 4u <= hi && k < kBones; ++k)
                     {
-                        if ((k >= 14u && k <= 20u) || (k >= 22u && k <= 28u))
+                        const bool upper = handsOnly && (k == 14u || k == 15u || k == 22u || k == 23u);
+                        if (((k >= 14u && k <= 20u) || (k >= 22u && k <= 28u)) && !upper)
                             continue;
-                        const float *to = k == 13u ? cl : k == 21u ? cr : cm;
+                        const float *to = handsOnly ? (k == 13u || k == 14u || k == 15u ? wl : k >= 21u && k <= 23u ? wr : cm) : k == 13u ? cl : k == 21u ? cr : cm;
                         float *m = vu + k * 16u;
                         for (int i = 0; i < 12; ++i)
                             m[i] = 0.0f;
                         m[12] = to[0], m[13] = to[1], m[14] = to[2], m[15] = 1.0f;
+                        // (hands only: what is not the hand or its forearm, folded into the wrist, is not drawn at all. Folded into
+                        // points it left thin bands from the wrists to where his chest was: a player's report, 2026-12-24)
+                        static const bool drop = !std::getenv("SOTC_VR_HANDS_CLEAN") || std::atoi(std::getenv("SOTC_VR_HANDS_CLEAN")) != 0;
+                        if (handsOnly && drop && k != 15u && k != 23u)
+                            m[15] = -7.0f; // (kBoneLeftOut, sotc_native.cpp)
                     }
             }
             if (++bodyDraws % 5400u == 0u) // (about every 15 s: the body is drawn three times for the face's once)
@@ -4457,7 +6156,7 @@ namespace
                 // weapon change, where it takes the bow off his back. In the player's session of 2026-12-18 the bow
                 // was "sometimes in the right hand": the rule then knew only five states, standing, walking, turning,
                 // in the air and riding.)
-                const bool rest = mode != 0x018D9B80u && mode != 0x018DA270u && mode != 0x018D9A90u;
+                const bool rest = !bowDrawn(mode) && mode != 0x018D9A90u;
                 const Mat L = loadMat(p.matrices + kArm[0].wrist * 0x40u);
                 const bool can = native_vr::settings().bowPose && g_body.first && g_arm[0].weight > 0.5 && length(L.x) > 0.5;
                 if (!(rest && can))
@@ -4495,6 +6194,9 @@ namespace
                                  kind, node, raw32(kSelectWeapon));
                 continue;
             }
+            if (static const bool tell = std::getenv("SOTC_VR_TEST_HANDLE") != nullptr; tell && g_body.frames % 40u == 0u && length(g_handleAsk) > 0.5)
+                std::fprintf(stderr, "[vr-handle] game frame %llu: weapon word %u: its long way is %.1f deg from the controller's handle\n", static_cast<unsigned long long>(g_body.frames), raw32(kSelectWeapon),
+                             std::acos(std::clamp(-dot(sz, g_handleAsk), -1.0, 1.0)) * 180.0 / kPi);
             Held &held = g_held[h];
             const V3 blade = unit(V3{-dot(sz, U.x), -dot(sz, U.y), -dot(sz, U.z)}), hilt{dot(d, U.x), dot(d, U.y), dot(d, U.z)};
             if (!held.have || length(blade - held.blade) > 0.02 || length(hilt - held.hilt) > 0.005)
@@ -4541,6 +6243,22 @@ namespace
         const uint32_t obj = GPR_U32(ctx, 4);
         { const bool was = cutWas(runtime); g_weaponOriginal(rdram, ctx, runtime); cutNote(runtime, 1, was); }
         measureHeld(obj);
+        if (static const bool on = std::getenv("SOTC_VR_TEST_BOWARM") != nullptr; on && g_body.frames % 10u == 0u && inRam(obj, 0x1A0u))
+            if (V3 aim; bowLine(aim))
+            {
+                const Player pl = player();
+                const uint32_t pp = raw32(obj + 0x134u), pq = raw32(obj + 0x13Cu);
+                if (pl.ok && inRam(pp, 16u) && inRam(pq, 16u))
+                {
+                    V3 x, y, z;
+                    axesOf(Quat{-real(pq), -real(pq + 4u), -real(pq + 8u), real(pq + 12u)}, x, y, z);
+                    const V3 at{real(pp), real(pp + 4u), real(pp + 8u)}, L = bonePos(pl.matrices, 16u), Rw = bonePos(pl.matrices, 24u);
+                    std::fprintf(stderr, "[vr-arrow] game frame %llu object %08x node %08x kind %u: x y z against the line %.2f %.2f %.2f; %.3f from the left wrist, %.3f from the right; "
+                                         "wrists %.3f apart; the line %.2f %.2f %.2f\n",
+                                 static_cast<unsigned long long>(g_body.frames), obj, raw32(obj + 0xC4u), raw32(obj + 0xF0u), dot(x, aim), dot(y, aim), dot(z, aim), length(at - L), length(at - Rw),
+                                 length(L - Rw), aim.x, aim.y, aim.z);
+                }
+            }
         if (g_bowJustMoved)
         {
             // (nico_weaponUpdateGeometry ends in UpdateLayoutClassSimpleGeometry(object, the float at 0x014657D4),
@@ -5081,9 +6799,20 @@ namespace
             const V3 moved{after[0] - before[0], after[1] - before[1], after[2] - before[2]};
             if (length(moved) < 0.5)
             {
+                g_shakePull.stuck = length(sent) > 0.002 && dot(moved, sent) < 0.25 * dot(sent, sent) ? g_shakePull.stuck + 1u : 0u;
+                if (g_shakePull.after > 0)
+                    g_shakePull.went += dot(moved, g_shakePull.way);
                 sl.slideUp += dot(moved, sent), sl.slideDown += dot(sent, sent);
                 if (length(sent) > 0.002 && dot(moved, sent) < 0.25 * dot(sent, sent))
+                {
                     ++sl.blocked;
+                    // (where the game does not let him go on: a stretch of 15 such frames is told once, for the logs)
+                    static uint64_t run = 0, was = 0, told15 = 0;
+                    run = g_body.frames - was <= 3u ? run + 1u : 1u, was = g_body.frames;
+                    if (run == 15u && ++told15 <= 60u)
+                        std::fprintf(stderr, "[vr-tie] game frame %llu: 15 pulls in a row did not move him: asked %.2f across, %.2f up his body (m a frame x 100), he went %.3f; up is %.2f %.2f %.2f, out is %.2f %.2f %.2f\n",
+                                     static_cast<unsigned long long>(g_body.frames), 100.0 * dot(sent, X), 100.0 * dot(sent, Z), 100.0 * length(moved), Z.x, Z.y, Z.z, Y.x, Y.y, Y.z);
+                }
             }
         }
         if (drove && told && length(sent) > 0.0005 && sl.driven % 20u == 1u)
@@ -5096,6 +6825,136 @@ namespace
     }
     // SOTC_VR_TEST_ATTR=1: what the game reads as the kind of surface under him (charrootdyn_getCollisionAttribute),
     // told whenever it changes.
+    // The point the game's own camera looks at when it looks at the colossus (GAMEUTIL_get_boss_interest_position): kept
+    // each time the game asks for it.
+    PS2Runtime::RecompiledFunction g_interestOriginal = nullptr;
+    struct BossPoint { V3 at; uint64_t frame = 0, calls = 0; uint32_t answer = 0; bool have = false; } g_bossPoint;
+    void interestHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        const uint32_t out = GPR_U32(ctx, 4), caller = GPR_U32(ctx, 31);
+        g_interestOriginal(rdram, ctx, runtime);
+        BossPoint &q = g_bossPoint;
+        ++q.calls, q.answer = GPR_U32(ctx, 2);
+        if (!inRam(out, 16u))
+            return;
+        const V3 at{real(out), real(out + 4u), real(out + 8u)};
+        static const bool tell = std::getenv("SOTC_VR_TEST_BOSS") != nullptr;
+        if (tell && q.calls % 60u == 1u)
+            std::fprintf(stderr, "[vr-boss] game frame %llu: asked from %08x (%llu times): answer %u, %.2f %.2f %.2f; he is at %.2f %.2f %.2f\n", static_cast<unsigned long long>(g_body.frames), caller,
+                         static_cast<unsigned long long>(q.calls), q.answer, at.x, at.y, at.z, real(raw32(kPlayerPointer) + kPlayerPos), real(raw32(kPlayerPointer) + kPlayerPos + 4u), real(raw32(kPlayerPointer) + kPlayerPos + 8u));
+        if (finite(at) && q.answer)
+            q.at = at, q.frame = g_body.frames, q.have = true;
+    }
+    // GRAB_ANY, a cheat (asked for by a player, 2026-12-22): he may hold and climb a surface that is a colossus's (bit 0 of its
+    // kind) and not marked as no hold (bit 1), or grass and vines (bit 2). That is the rule of the game's own judges:
+    // 013b5cc8 for the next piece of surface he slides onto, 013b5fb0 for a break between two; and of the first catch of a
+    // hold (013ca238, which asks by IsGeoColStatus, 0139ad68: that has no other use of these two bits). With the cheat the mark
+    // is left out of the answer, for the player's own climbing routines only: what an arrow or the sword hits is as it was.
+    PS2Runtime::RecompiledFunction g_kindOriginal[2] = {};
+    uint64_t g_kindFreed = 0;
+    bool climbAsks(uint32_t ra)
+    {
+        static const uint32_t from[][2] = {{0x013B5CC8u, 0x013B5DB8u}, {0x013B5FB0u, 0x013B5FF0u}, {0x0139AD68u, 0x0139ADA8u}, {0x013CA508u, 0x013CAD58u}};
+        for (const auto &r : from)
+            if (ra >= r[0] && ra < r[1])
+                return true;
+        return false;
+    }
+    template <int N> void kindHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        const uint32_t ra = GPR_U32(ctx, 31);
+        g_kindOriginal[N](rdram, ctx, runtime);
+        // (tests, SOTC_VR_TEST_BARE=<game frame>: from then on a colossus's fur is marked as no hold)
+        static const char *bare = std::getenv("SOTC_VR_TEST_BARE");
+        static const uint64_t bareFrom = bare ? std::strtoull(bare, nullptr, 10) : 0u;
+        if (bare && g_body.frames >= bareFrom && (GPR_U64(ctx, 2) & 7u) == 1u)
+            SET_GPR_U64(ctx, 2, GPR_U64(ctx, 2) | 2ull);
+        const uint64_t v = GPR_U64(ctx, 2);
+        static const bool tell = std::getenv("SOTC_VR_TEST_GRAB_LOG") != nullptr;
+        if (tell)
+        {
+            static std::map<std::pair<uint32_t, uint32_t>, uint64_t> seen;
+            uint64_t &n = seen[{ra, static_cast<uint32_t>(v)}];
+            if (++n == 1u || n == 100u || n == 10000u)
+                std::fprintf(stderr, "[vr-kind] game frame %llu: asked from %08x: kind %08x (%llu times)\n", static_cast<unsigned long long>(g_body.frames), ra, static_cast<uint32_t>(v), static_cast<unsigned long long>(n));
+        }
+        // (told for the logs, cheat or not: how often such a part stops a climb. The next piece asked for while he hangs on fur)
+        if ((v & 7u) == 3u && ra >= 0x013B5CC8u && ra < 0x013B5DB8u && !native_vr::settings().grabAny)
+        {
+            static uint64_t stops = 0, was = 0;
+            if (g_body.frames != was && (was = g_body.frames, ++stops) <= 5u || stops % 200u == 0u)
+                std::fprintf(stderr, "[vr-climb] game frame %llu: the next piece of the colossus is marked as no hold (kind %08x): the game stops him at its edge (%llu frames so far)\n",
+                             static_cast<unsigned long long>(g_body.frames), static_cast<uint32_t>(v), static_cast<unsigned long long>(stops));
+        }
+        if ((v & 7u) == 3u && native_vr::settings().grabAny && climbAsks(ra))
+        {
+            SET_GPR_U64(ctx, 2, v & ~2ull);
+            if (++g_kindFreed == 1u || g_kindFreed % 5000u == 0u)
+                std::fprintf(stderr, "[vr-climb] game frame %llu: a part marked as no hold is let be climbed (GRAB_ANY; %llu times so far)\n", static_cast<unsigned long long>(g_body.frames), static_cast<unsigned long long>(g_kindFreed));
+        }
+    }
+    // The kind of the surface he is on is also kept in his own record (at 1680, and the one before at 1688) while he is
+    // shaken: charrootdyn_getGPPlaneInfoByCollisionDBData writes it straight from the colossus's data, and what asks
+    // there let him drop on the second frame of every shake (runs h-*, m1-*, m2-*, 2026-12-22). His own record only.
+    PS2Runtime::RecompiledFunction g_planeOriginal = nullptr;
+    void planeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        const uint32_t cls = GPR_U32(ctx, 4);
+        g_planeOriginal(rdram, ctx, runtime);
+        if (!native_vr::settings().grabAny || !inRam(cls, 0x6A0u) || cls != raw32(kPlayerPointer) + 0x90u)
+            return;
+        for (const uint32_t at : {1680u, 1688u})
+            if (const uint32_t v = raw32(cls + at); (v & 7u) == 3u)
+            {
+                const uint32_t w = v & ~2u;
+                std::memcpy(rdram + ((cls + at) & 0x1FFFFFFu), &w, 4);
+            }
+    }
+    // The same field's other writers get their copy here; the record they write to is in a register they keep.
+    PS2Runtime::RecompiledFunction g_copyOriginal = nullptr;
+    void copyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        const uint32_t ra = GPR_U32(ctx, 31), to = GPR_U32(ctx, 4);
+        const uint32_t cls = ra == 0x010D5908u || ra == 0x010DC2A4u ? GPR_U32(ctx, 18) : ra == 0x010DC35Cu ? GPR_U32(ctx, 17) : ra == 0x010D826Cu ? GPR_U32(ctx, 16) : 0u;
+        g_copyOriginal(rdram, ctx, runtime);
+        if (!cls || !native_vr::settings().grabAny || !inRam(to, 8u) || cls != raw32(kPlayerPointer) + 0x90u)
+            return;
+        if (const uint32_t v = raw32(to); (v & 7u) == 3u)
+        {
+            const uint32_t w = v & ~2u;
+            std::memcpy(rdram + (to & 0x1FFFFFFu), &w, 4);
+        }
+    }
+    // (tests, SOTC_VR_TEST_MARK_LOG=1: who reads a bare part's mark at its source, by his control mode; =2: and every
+    // reader of the copy gets it without the mark)
+    PS2Runtime::RecompiledFunction g_markOriginal[2] = {};
+    template <int N> void markProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        static const int how = std::atoi(std::getenv("SOTC_VR_TEST_MARK_LOG"));
+        const uint32_t ra = GPR_U32(ctx, 31), a0 = GPR_U32(ctx, 4), sp = GPR_U32(ctx, 29);
+        g_markOriginal[N](rdram, ctx, runtime);
+        const uint32_t at = N == 0 ? a0 : GPR_U32(ctx, 2);
+        if (!inRam(at, 8u))
+            return;
+        const uint32_t v = raw32(at), object = raw32(kPlayerPointer), mode = inRam(object, 0xA00u) ? raw32(object + 0x7E0u) & 0xFFFFu : 0u;
+        if ((v & 7u) != 3u)
+            return;
+        // (the short readers in between pass their caller on: 010c1f68 keeps it at 16 over its own frame)
+        const uint32_t up = N == 0 && ra == 0x010C1F7Cu ? raw32(sp + 16u) : 0u;
+        static std::map<std::pair<uint64_t, uint32_t>, uint64_t> seen;
+        if (++seen[{(static_cast<uint64_t>(ra) << 32) | up, mode}] == 1u)
+            std::fprintf(stderr, "[vr-mark-read] game frame %llu mode %04x: %s from %08x (%08x): kind %08x\n", static_cast<unsigned long long>(g_body.frames), mode, N == 0 ? "copy" : "address", ra, up, v);
+        if (N == 0 && how == 2)
+        {
+            const uint32_t w = v & ~2u;
+            std::memcpy(rdram + (at & 0x1FFFFFFu), &w, 4);
+        }
+    }
     PS2Runtime::RecompiledFunction g_attrOriginal = nullptr;
     void attrProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -5135,8 +6994,25 @@ namespace
     {
         if (std::getenv("SOTC_VR_TEST_NO_PENDULUM") && runtime->hasFunction(0x010E6988u))
             g_pendulumOriginal = runtime->lookupFunction(0x010E6988u), runtime->registerFunction(0x010E6988u, pendulumHook);
+        if (std::getenv("SOTC_VR_TEST_BOSS") && runtime->hasFunction(0x01341EE8u))
+            g_interestOriginal = runtime->lookupFunction(0x01341EE8u), runtime->registerFunction(0x01341EE8u, interestHook);
         if (std::getenv("SOTC_VR_TEST_ATTR") && runtime->hasFunction(0x010DE258u))
             g_attrOriginal = runtime->lookupFunction(0x010DE258u), runtime->registerFunction(0x010DE258u, attrProbe);
+        if (runtime->hasFunction(0x010DF150u))
+            g_planeOriginal = runtime->lookupFunction(0x010DF150u), runtime->registerFunction(0x010DF150u, planeHook);
+        if (runtime->hasFunction(0x01132AF0u))
+            g_copyOriginal = runtime->lookupFunction(0x01132AF0u), runtime->registerFunction(0x01132AF0u, copyHook);
+        if (std::getenv("SOTC_VR_TEST_MARK_LOG") && runtime->hasFunction(0x01132AF0u) && runtime->hasFunction(0x01125B30u))
+        {
+            g_markOriginal[0] = runtime->lookupFunction(0x01132AF0u), runtime->registerFunction(0x01132AF0u, markProbe<0>);
+            g_markOriginal[1] = runtime->lookupFunction(0x01125B30u), runtime->registerFunction(0x01125B30u, markProbe<1>);
+        }
+        if (runtime->hasFunction(0x0134C400u))
+            g_kindOriginal[0] = runtime->lookupFunction(0x0134C400u), runtime->registerFunction(0x0134C400u, kindHook<0>);
+        if (runtime->hasFunction(0x010DE258u))
+            g_kindOriginal[1] = runtime->lookupFunction(0x010DE258u), runtime->registerFunction(0x010DE258u, kindHook<1>);
+        if (!g_kindOriginal[0] || !g_kindOriginal[1])
+            std::fprintf(stderr, "[vr-climb] the surface's kind: NOT FOUND, no GRAB_ANY\n");
         if (runtime->hasFunction(0x001B3410u))
             g_recoverOriginal[0] = runtime->lookupFunction(0x001B3410u), runtime->registerFunction(0x001B3410u, recoverHook<0>);
         if (runtime->hasFunction(0x00100C80u))
@@ -5351,19 +7227,192 @@ namespace
                 return true;
         return false;
     }
+    // ---- nothing vanishes close up (NEAR_SHOW) ----
+    // A model may carry a distance (its distance table + 48) nearer than which the game does not draw it at all, while
+    // the word at 0x0118BFD4 is not 0: a rule for a camera that must not stand inside things. In first person the
+    // camera is his eyes, and he does stand there: a player's clip of 2026-12-21 shows the second colossus's whole
+    // head and tail blinking out at the weak spots. So in first person that word reads 0 while the question is asked.
+    constexpr uint32_t kNearRule = 0x0118BFD4u;
+    struct NearShow
+    {
+        uint32_t word = 0;
+        explicit NearShow(uint32_t model)
+        {
+            if (!g_body.first || !inRam(model, 0x260u))
+                return;
+            const uint32_t head = raw32(model), data = inRam(head, 40u) ? raw32(head + 32u) : 0u, table = inRam(data, 0x180u) ? raw32(data + 8u) : 0u;
+            const uint32_t now = raw32(kNearRule);
+            if (!now || !inRam(table, 56u) || !(real(table + 48u) > 0.0))
+                return;
+            static std::map<uint32_t, uint32_t> seen;
+            if (seen.size() < 80u && seen.emplace(data, 1u).second)
+            {
+                char name[25] = {};
+                for (int i = 0; i < 24; ++i)
+                {
+                    const char c = static_cast<char>(g_ram[(data + 0x80u + i) & 0x1FFFFFFu]);
+                    name[i] = c >= 32 && c < 127 ? c : '.';
+                }
+                static const bool raw = std::getenv("SOTC_VR_TEST_NEAR") != nullptr; // (tests: the block and the table as they are)
+                for (uint32_t i = 0; raw && i < 64u; i += 4u)
+                    std::fprintf(stderr, "%s%08x %08x%s", i ? " " : "[near-raw] ", raw32(data + i), raw32(table + i), i == 60u ? "\n" : "");
+                std::fprintf(stderr, "[vr-near-show] game frame %llu: model %08x (%s, ball %.1f) is one the game hides nearer than %.2f\n",
+                             static_cast<unsigned long long>(g_body.frames), model, name, real(data + 44u), real(table + 48u));
+            }
+            if (!native_vr::settings().nearShow)
+                return;
+            word = now;
+            const uint32_t off = 0u;
+            std::memcpy(g_ram + (kNearRule & 0x1FFFFFCu), &off, 4);
+        }
+        ~NearShow()
+        {
+            if (word)
+                std::memcpy(g_ram + (kNearRule & 0x1FFFFFCu), &word, 4);
+        }
+    };
+    bool namesNow(const char *from) // (tests: SOTC_VR_TEST_NAMES: that game frame, and every 30th after it, 16 times)
+    {
+        const uint64_t n = static_cast<uint64_t>(std::atoll(from)), f = g_body.frames;
+        return f >= n && f <= n + 450u && (f - n) % 30u == 0u;
+    }
     template <int N>
-    void clipHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    void clipAsk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_ram = rdram;
         Keep &k = g_keep[N];
         ++k.asked;
         const uint32_t model = GPR_U32(ctx, 4), matrix = GPR_U32(ctx, 5);
+        const NearShow nearShow(model); // (NEAR_SHOW: put back when this call ends)
         if (!g_body.first || !inRam(model, 0x260u) || !inRam(matrix, 64u))
             return g_clipOriginal[N](rdram, ctx, runtime);
         const uint32_t object = raw32(kPlayerPointer);
         if (!inRam(object, 0xA00u))
             return g_clipOriginal[N](rdram, ctx, runtime);
         const V3 at{real(matrix + 48u), real(matrix + 52u), real(matrix + 56u)}, hips{real(object + kPlayerPos), real(object + kPlayerPos + 4u), real(object + kPlayerPos + 8u)};
+        // (tests, SOTC_VR_TEST_NAMES=<frame>: every thing and body asked about on that game frame, with its data's names)
+        if (static const char *names = std::getenv("SOTC_VR_TEST_NAMES"); names && namesNow(names))
+        {
+            const uint32_t head = raw32(model), data = inRam(head, 40u) ? raw32(head + 32u) : 0u;
+            char text[65] = {};
+            for (int i = 0; i < 64 && inRam(data, 0x180u); ++i)
+            {
+                const char ch = static_cast<char>(g_ram[(data + 0x80u + i) & 0x1FFFFFFu]);
+                text[i] = ch >= 32 && ch < 127 ? ch : '.';
+            }
+            std::fprintf(stderr, "[vr-names] %llu %s %08x %.2f from his hips, ball %.2f: %s\n", static_cast<unsigned long long>(g_body.frames), N ? "thing" : "body", model, length(at - hips), inRam(data, 0x180u) ? real(data + 44u) : 0.0, text);
+        }
+        // (tests, SOTC_VR_TEST_HIDE_NAME=<text>: things with that in their data's names are left out of the picture)
+        if (static const char *hide = std::getenv("SOTC_VR_TEST_HIDE_NAME"); hide)
+        {
+            const uint32_t head = raw32(model), data = inRam(head, 40u) ? raw32(head + 32u) : 0u;
+            const size_t n = std::strlen(hide);
+            for (uint32_t i = 0; inRam(data, 0x180u) && i + n <= 0x60u; ++i)
+                if (std::memcmp(g_ram + ((data + 0x80u + i) & 0x1FFFFFFu), hide, n) == 0)
+                {
+                    ctx->f[0] = -2.0f;
+                    ctx->pc = GPR_U32(ctx, 31);
+                    return;
+                }
+        }
+        if (N == 1)
+            if (const int piece = bowPiece(model))
+            {
+                const Player pl = player();
+                // (tests, SOTC_VR_TEST_FLIGHT=1: where an arrow let go of flies, against the mark it was aimed by)
+                static const bool flight = std::getenv("SOTC_VR_TEST_FLIGHT") != nullptr;
+                if (flight && piece == 1 && !g_bow.drawing && g_shot.have && g_body.frames - g_bow.releasedAt < 90u && length(at - hips) > 1.2)
+                {
+                    const V3 d = at - g_shot.rest;
+                    std::fprintf(stderr, "[vr-flight] game frame %llu: arrow %08x at %.2f %.2f %.2f, %.2f out, %.3f off the line it was let go on; %.2f from the mark\n", static_cast<unsigned long long>(g_body.frames), model,
+                                 at.x, at.y, at.z, length(d), length(d - g_shot.way * dot(d, g_shot.way)), length(at - g_marker.at));
+                }
+                if (pl.ok && finite(at))
+                    layPiece(piece, model, matrix, pl);
+            }
+        // KEEP_BIG: a colossus he is on, or on the ground by (within four of its balls), is never left out for the view alone. The game asks one ball round the whole
+        // body, made for its resting shape and for a camera that hangs far back; from a head or a tail held out past
+        // the ball, looking away from the body, that could leave all of it out, what is under his hands too [guess: a
+        // player's clip of the second colossus; never seen on the first: run ball]. Counted and logged, so a log shows it.
+        // On the ground too since 2026-12-25: the thirteenth bends far out of its ball (90.9 round its resting shape), and
+        // a player's clip shows all of it blink out for half a second before his eyes as it dives, and back at a small turn
+        // of the head. On it, his log has it left out 8845 times of 42141, each drawn after all by this.
+        // SOTC_VR_TEST_BIG_OLD=1: only while he is on it, as before.
+        if (N == 0 && native_vr::settings().keepBig && finite(at) && finite(hips))
+        {
+            const uint32_t head = raw32(model), data = inRam(head, 40u) ? raw32(head + 32u) : 0u;
+            const uint32_t mode = raw32(object + 0x7E0u);
+            const double ball = inRam(data, 0x180u) ? real(data + 44u) : 0.0;
+            static const bool onlyOn = std::getenv("SOTC_VR_TEST_BIG_OLD") != nullptr;
+            const bool onIt = onColossus(g_body.frames) || holdMode(mode);
+            static const double test = std::getenv("SOTC_VR_TEST_BIG") ? std::atof(std::getenv("SOTC_VR_TEST_BIG")) : 0.0; // (tests: the ball made this many times smaller)
+            if (ball > 4.0 && ball < 200.0 && length(at - hips) < 4.0 * ball && (raw32(data + 24u) & 0x01000001u) == 1u && (!onlyOn || onIt || test > 0.0))
+            {
+                static uint64_t asked = 0, out = 0, kept = 0;
+                ++asked;
+                const R5900Context before = *ctx;
+                const uint32_t size = raw32(data + 44u), mid = raw32(data + 36u);
+                static const bool off60 = std::getenv("SOTC_VR_TEST_BIG_OFF") != nullptr;
+                if (test > 0.0)
+                {
+                    // (and its middle 60 units over him, SOTC_VR_TEST_BIG_OFF: as with a body bent far out of its ball)
+                    const float small = static_cast<float>(ball / test), high = real(data + 36u) + (off60 ? 60.0f : 0.0f);
+                    std::memcpy(g_ram + ((data + 44u) & 0x1FFFFFCu), &small, 4);
+                    std::memcpy(g_ram + ((data + 36u) & 0x1FFFFFCu), &high, 4);
+                }
+                { const bool was = cutWas(runtime); g_clipOriginal[N](rdram, ctx, runtime); cutNote(runtime, 3, was); }
+                if (test > 0.0)
+                    std::memcpy(g_ram + ((data + 44u) & 0x1FFFFFCu), &size, 4), std::memcpy(g_ram + ((data + 36u) & 0x1FFFFFCu), &mid, 4);
+                if (ctx->f[0] == -2.0f && (!onlyOn || onIt))
+                {
+                    const R5900Context after = *ctx;
+                    const uint32_t word = raw32(data + 24u), off = word & ~1u;
+                    std::memcpy(g_ram + ((data + 24u) & 0x1FFFFFCu), &off, 4);
+                    *ctx = before;
+                    { const bool was = cutWas(runtime); g_clipOriginal[N](rdram, ctx, runtime); cutNote(runtime, 3, was); }
+                    std::memcpy(g_ram + ((data + 24u) & 0x1FFFFFCu), &word, 4);
+                    ++out, kept += ctx->f[0] != -2.0f ? 1u : 0u;
+                    if (ctx->f[0] == -2.0f)
+                        *ctx = after;
+                    static uint64_t toldAt = 0, told = 0;
+                    if ((toldAt == 0 || g_body.frames - toldAt >= 120u) && ++told <= 200u)
+                        toldAt = g_body.frames, std::fprintf(stderr, "[vr-keep] game frame %llu: the colossus he is %s (model %08x, ball %.1f, he is %.1f from its root) was left out by the game for the view alone: %s (%llu of %llu times so far, %llu drawn after all)\n",
+                                                             static_cast<unsigned long long>(g_body.frames), onIt ? "on" : "by", model, ball, length(at - hips), ctx->f[0] != -2.0f ? "drawn after all" : "still left out",
+                                                             static_cast<unsigned long long>(out), static_cast<unsigned long long>(asked), static_cast<unsigned long long>(kept));
+                }
+                return;
+            }
+        }
+        // (tests: the big bodies: how far he is from the middle of their ball, against its size, and the game's answer)
+        static const bool ballTrace = std::getenv("SOTC_VR_TEST_BALL") != nullptr;
+        if (ballTrace && N == 0 && finite(at) && finite(hips))
+        {
+            const uint32_t head = raw32(model), data = inRam(head, 40u) ? raw32(head + 32u) : 0u;
+            if (inRam(data, 0x180u) && real(data + 44u) > 4.0)
+            {
+                V3 c = at;
+                for (int i = 0; i < 3; ++i)
+                {
+                    const double q = real(data + 32u + 4u * i);
+                    c = c + V3{real(matrix + 16u * i), real(matrix + 16u * i + 4u), real(matrix + 16u * i + 8u)} * q;
+                }
+                const uint32_t tab = raw32(data + 8u);
+                g_clipOriginal[N](rdram, ctx, runtime);
+                char name[17] = {};
+                for (int i = 0; i < 16; ++i)
+                {
+                    const char ch = static_cast<char>(g_ram[(data + 0x80u + i) & 0x1FFFFFFu]);
+                    name[i] = ch >= 32 && ch < 127 ? ch : '.';
+                }
+                static uint64_t n = 0;
+                for (uint32_t i = 0; n == 0 && i < 64u && inRam(tab, 64u); i += 4u)
+                    std::fprintf(stderr, "%s%08x%s", i ? " " : "[near-raw] big ", raw32(tab + i), i == 60u ? "\n" : "");
+                if (++n < 40000u)
+                    std::fprintf(stderr, "[vr-ball] %llu %08x %s ball %.2f x %.2f x %.2f him %.2f from it, root %.2f, flags %08x: %.1f\n", static_cast<unsigned long long>(g_body.frames), model, name, real(data + 44u),
+                                 real(model + 592u), inRam(tab, 64u) ? real(tab + 52u) : 1.2, length(c - hips), length(at - hips), raw32(data + 24u), ctx->f[0]);
+                return;
+            }
+        }
         if (!finite(at) || !finite(hips) || length(at - hips) > 3.0)
             return g_clipOriginal[N](rdram, ctx, runtime);
         ++k.nearby;
@@ -5377,12 +7426,48 @@ namespace
             // - with only his arms shown (BODY_SHOW): the other models carried by his skeleton (his cloak, and a
             //   piece of his trunk), and the things at his hips and back that no hand holds (the arrows, the quiver,
             //   a sheathed sword). His own model stays: its trunk and legs are drawn into points (hideHead).
+            if (static const bool on = std::getenv("SOTC_VR_TEST_BOWARM") != nullptr; on && g_body.frames % 30u == 0u)
+                if (V3 aim; bowLine(aim) && model != pl.instance)
+                {
+                    const Mat W = loadMat(pl.matrices + 24u * 0x40u), M = loadMat(matrix), L = loadMat(pl.matrices + 16u * 0x40u);
+                    const V3 ux = unit(W.x), uy = unit(W.y), uz = unit(W.z), d = at - W.t, e = at - L.t;
+                    // (the thing's line carried by the right hand, as it would run with the hands where the game had posed them: how it passes the left wrist)
+                    if (length(d) < 0.9)
+                    {
+                        const auto rel = [](const Mat &U, V3 v) { return V3{dot(v, unit(U.x)), dot(v, unit(U.y)), dot(v, unit(U.z))}; };
+                        const auto out = [](const Mat &U, V3 v) { return unit(U.x) * v.x + unit(U.y) * v.y + unit(U.z) * v.z; };
+                        const Mat &GR = g_gameHand[1], &GL = g_gameHand[0];
+                        const V3 o = rel(GL, GR.t + out(GR, rel(W, d)) - GL.t), w = rel(GL, out(GR, rel(W, unit(M.z)))), oNow = rel(L, at - L.t), wNow = rel(L, unit(M.z));
+                        const V3 c{0, 0, -0.06}, near = o + w * dot(c - o, w), nearNow = oNow + wNow * dot(c - oNow, wNow);
+                        std::fprintf(stderr, "[vr-near]   model %08x: in the LEFT wrist's frame by the game's pose: way %.2f %.2f %.2f, nearest the bow's place (%.3f %.3f %.3f) at %.3f %.3f %.3f; as posed now way %.2f %.2f %.2f, at %.3f %.3f %.3f; "
+                                             "the game's hands %.3f apart, its left wrist from its right one, in the right one's frame %.3f %.3f %.3f\n",
+                                     model, w.x, w.y, w.z, c.x, c.y, c.z, near.x, near.y, near.z, wNow.x, wNow.y, wNow.z, nearNow.x, nearNow.y, nearNow.z, length(GL.t - GR.t), rel(GR, GL.t - GR.t).x,
+                                     rel(GR, GL.t - GR.t).y, rel(GR, GL.t - GR.t).z);
+                    }
+                    if (length(d) < 0.9)
+                    {
+                        const uint32_t hd = inRam(model, 4u) ? raw32(model) : 0u, dt = inRam(hd, 40u) ? raw32(hd + 32u) : 0u;
+                        char names[97] = {};
+                        for (int i = 0; i < 96 && inRam(dt, 0x180u); ++i)
+                        {
+                            const char ch = static_cast<char>(g_ram[(dt + 0x80u + i) & 0x1FFFFFFu]);
+                            names[i] = ch >= 32 && ch < 127 ? ch : '.';
+                        }
+                        std::fprintf(stderr, "[vr-near]   model %08x data %08x ball %.3f at %.3f %.3f %.3f names %s\n", model, dt, inRam(dt, 0x180u) ? real(dt + 44u) : 0.0, inRam(dt, 0x180u) ? real(dt + 32u) : 0.0,
+                                     inRam(dt, 0x180u) ? real(dt + 36u) : 0.0, inRam(dt, 0x180u) ? real(dt + 40u) : 0.0, names);
+                    }
+                    if (length(d) < 0.9)
+                        std::fprintf(stderr, "[vr-near] game frame %llu %s model %08x matrix %08x: in the right wrist's frame at %.3f %.3f %.3f, its x %.2f %.2f %.2f y %.2f %.2f %.2f z %.2f %.2f %.2f; against the "
+                                             "line %.2f %.2f %.2f; %.3f from the left wrist\n",
+                                     static_cast<unsigned long long>(g_body.frames), N == 0 ? "body" : "thing", model, matrix, dot(d, ux), dot(d, uy), dot(d, uz), dot(M.x, ux), dot(M.x, uy), dot(M.x, uz),
+                                     dot(M.y, ux), dot(M.y, uy), dot(M.y, uz), dot(M.z, ux), dot(M.z, uy), dot(M.z, uz), dot(M.x, aim), dot(M.y, aim), dot(M.z, aim), length(e));
+                }
             static uint32_t hisMatrix = 0;
             static uint64_t hidden[3] = {0, 0, 0}, told = 0;
             if (model == pl.instance)
                 hisMatrix = matrix;
             const int show = native_vr::settings().bodyShow;
-            const bool armsOnly = show == 2 || (show == 1 && g_holdsFor > 0.0);
+            const bool armsOnly = show >= 2 || (show == 1 && (g_holdsFor > 0.0 || g_rideSwing));
             // (with his body drawn under the view, CLIMB_BODY: the things on his back and hips - the sheathed sword, the
             // quiver - are placed by the game where his body really is, and would hang in the air there. They are left
             // out for as long. His cloak is skinned to his own bones and goes with him.)
@@ -5407,6 +7492,9 @@ namespace
                     trunk = std::min(trunk, length(at - bonePos(pl.matrices, k)));
                 if (trunk < 0.8 && hand > 0.12 && trunk < hand)
                     why = 2;
+                // (with no body in the picture at all, the quiver's arrows too when a hand is by the hip)
+                if (show >= 2 && trunk < 0.8 && hand > 0.16 && bowPiece(model) == 1 && !(model == g_pieces.arrow && g_body.frames - g_pieces.arrowAt <= 2u))
+                    why = 2;
             }
             if (static const char *all = std::getenv("SOTC_VR_TEST_HIDE_ALL"); all && model != pl.instance && length(at - hips) < std::atof(all))
                 why = 2; // (tests: everything this near him but his own model is left out)
@@ -5418,7 +7506,7 @@ namespace
                 if (++told % 20000u == 1u)
                     std::fprintf(stderr, "[vr-body] left out of the picture so far: his face and hair %llu times, his cloak and trunk pieces %llu, things at his hips %llu (body shown: %s)\n",
                                  static_cast<unsigned long long>(hidden[0]), static_cast<unsigned long long>(hidden[1]), static_cast<unsigned long long>(hidden[2]),
-                                 show == 0 ? "whole" : show == 1 ? "arms only while he holds on" : "arms only");
+                                 show == 0 ? "whole" : show == 1 ? "arms only while he holds on" : show == 2 ? "arms only" : "hands only");
                 ctx->f[0] = -2.0f;
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
@@ -5496,6 +7584,81 @@ namespace
         if (k.told < 12u && ++k.told)
             std::fprintf(stderr, "[vr-keep] game frame %llu: a %s %.2f from his hips (model %08x) was left out by the game for the view alone; asked again without the view test: %s\n",
                          static_cast<unsigned long long>(g_body.frames), N == 0 ? "body" : "thing", length(at - hips), model, ctx->f[0] != -2.0f ? "drawn" : "still left out");
+    }
+    // ---- what is before the eyes is not behind the camera (CULL_DEPTH) ----
+    // The mod turns the game's clip matrices to the head, but not its view matrix (his body hangs on that one). The
+    // question above also leaves a ball's depth along that view with the model (+0x230 its far side, +0x234 its middle,
+    // +0x238 its near side), and picks the level of detail by it: a thing behind the game's own camera had a depth below
+    // 0 and was not shown, a thing far from it could be past its last level (-1), however near to the head it was. On
+    // foot CAM_FOLLOW turned the camera after the head in a second or two; on the horse and while he holds on nothing
+    // did, and the walls of the shrine's hall were missing (a player's report, 2026-12-24; runs cp-*, cq-m). So such a
+    // thing is asked about once more with the head's view and place. Nothing that was shown is taken away by it, and
+    // what is about him (his body, his weapons) keeps the game's answer.
+    struct FromHead
+    {
+        uint64_t asked = 0, again = 0, shown = 0, told = 0;
+    } g_fromHead;
+    void fromHead(int n, uint32_t model, uint32_t matrix, const R5900Context &before, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!g_body.first || !native_vr::settings().cullDepth || !inRam(model, 0x260u) || !inRam(matrix, 64u) || ctx->f[0] == -2.0f)
+            return;
+        FromHead &k = g_fromHead;
+        ++k.asked;
+        // (the display walk shows a thing whose level is 0 or more and whose far side has a depth above 0, and no other)
+        if (ctx->f[0] >= 0.0f && real(model + 0x230u) > 0.0)
+            return;
+        static const bool each = std::getenv("SOTC_VR_TEST_DEPTH") != nullptr;
+        const uint32_t object = raw32(kPlayerPointer);
+        if (!inRam(object, 0xA00u))
+            return;
+        const V3 at{real(matrix + 48u), real(matrix + 52u), real(matrix + 56u)}, hips{real(object + kPlayerPos), real(object + kPlayerPos + 4u), real(object + kPlayerPos + 8u)};
+        const uint32_t head = raw32(model), data = inRam(head, 40u) ? raw32(head + 32u) : 0u;
+        if (!finite(at) || !finite(hips) || (length(at - hips) < 3.0 && !(inRam(data, 0x180u) && real(data + 44u) > 3.0)))
+            return;
+        uint32_t camera = 0;
+        float view[16], eye[4], ownView[16], ownEye[4], depths[4];
+        if (!sotcVrHeadView(camera, view, eye) || !inRam(camera, 0x6A0u))
+            return;
+        uint8_t *const c = g_ram + (camera & 0x1FFFFFCu), *const d = g_ram + ((model + 0x230u) & 0x1FFFFFCu);
+        std::memcpy(ownView, c + 0x1A0u, 64), std::memcpy(ownEye, c + 0x140u, 16), std::memcpy(depths, d, 16);
+        std::memcpy(c + 0x1A0u, view, 64), std::memcpy(c + 0x140u, eye, 12);
+        const R5900Context after = *ctx;
+        *ctx = before;
+        {
+            const NearShow nearShow(model);
+            g_clipOriginal[n](rdram, ctx, runtime);
+        }
+        std::memcpy(c + 0x1A0u, ownView, 64), std::memcpy(c + 0x140u, ownEye, 16);
+        ++k.again;
+        if (each && g_body.frames % 30u == 0u) // (tests, SOTC_VR_TEST_DEPTH=1)
+            std::fprintf(stderr, "[vr-depth] game frame %llu: %s %08x (%.24s, ball %.1f, %.1f from his hips): %.1f, depths %.1f %.1f %.1f; from the head %.1f, depths %.1f %.1f %.1f\n", static_cast<unsigned long long>(g_body.frames),
+                         n ? "thing" : "body", model, inRam(data, 0x180u) ? reinterpret_cast<const char *>(g_ram + ((data + 0x80u) & 0x1FFFFFFu)) : "", inRam(data, 0x180u) ? real(data + 44u) : 0.0, length(at - hips), after.f[0],
+                         depths[0], depths[1], depths[2], ctx->f[0], real(model + 0x230u), real(model + 0x234u), real(model + 0x238u));
+        if (ctx->pc != after.pc || ctx->f[0] < 0.0f)
+        {
+            // (one kept in the picture although outside the view, KEEP_BIG: its place before the eyes all the same)
+            const bool kept = ctx->pc == after.pc && after.f[0] >= 0.0f && real(model + 0x230u) > 0.0;
+            *ctx = after;
+            if (!kept)
+                std::memcpy(d, depths, 16);
+            return;
+        }
+        ++k.shown;
+        if (g_body.frames - k.told >= 1800u || k.told == 0u)
+            k.told = g_body.frames, std::fprintf(stderr, "[vr-from-head] game frame %llu: %llu things asked about, %llu behind the game's camera or too far from it asked again from the head, %llu of them shown\n",
+                                                 static_cast<unsigned long long>(g_body.frames), static_cast<unsigned long long>(k.asked), static_cast<unsigned long long>(k.again), static_cast<unsigned long long>(k.shown));
+    }
+    template <int N>
+    void clipHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t model = GPR_U32(ctx, 4), matrix = GPR_U32(ctx, 5);
+        const R5900Context before = *ctx;
+        clipAsk<N>(rdram, ctx, runtime);
+        fromHead(N, model, matrix, before, rdram, ctx, runtime);
+        static const char *names = std::getenv("SOTC_VR_TEST_NAMES"); // (tests: with [vr-names], the answer; -2 is "not drawn")
+        if (names && namesNow(names))
+            std::fprintf(stderr, "[vr-answer] %llu %08x %.3f lod %u dist %.1f %.1f %.1f fade %.2f %.2f flags %08x %08x table %08x %08x %08x\n", static_cast<unsigned long long>(g_body.frames), model, ctx->f[0],
+                         (raw32(model + 0x254u) >> 8) & 7u, real(model + 0x230u), real(model + 0x234u), real(model + 0x238u), real(model + 0x244u), real(model + 0x248u), raw32(model + 0x260u), raw32(raw32(raw32(model) + 32u) + 24u), raw32(raw32(raw32(model) + 32u) + 8u), raw32(raw32(raw32(model) + 32u) + 48u), raw32(raw32(raw32(model) + 32u) + 52u));
     }
     void keepReport()
     {
@@ -5691,6 +7854,29 @@ namespace
             if (guestCall(rdram, own, runtime, kGetHorse))
                 g_horse = GPR_U32(&own, 2);
         }
+        if (native_vr::settings().climbHands && g_body.frames % 4u == 0u && runtime->hasFunction(kOnBossAsk))
+        {
+            BossFloor &f = g_bossFloor;
+            const uint32_t o = raw32(kPlayerPointer);
+            if (inRam(o, 0xA00u) && inRam(raw32(o + kPlayerMatrices), 0x40u))
+            {
+                R5900Context own = *ctx;
+                SET_GPR_U32(&own, 4, o);
+                ++f.asked;
+                const bool ok = guestCall(rdram, own, runtime, kOnBossAsk);
+                f.failed += ok ? 0u : 1u;
+                const bool yes = ok && GPR_U32(&own, 2) != 0u;
+                if (yes)
+                    ++f.yes, f.seen = g_body.frames + 1u;
+                if (yes != f.now && ++f.told <= 400u)
+                    std::fprintf(stderr, "[vr-climb] game frame %llu: he %s a colossus (control mode %04x)\n", static_cast<unsigned long long>(g_body.frames),
+                                 yes ? "is on" : "is no more on", raw32(o + 0x7E0u) & 0xFFFFu);
+                f.now = yes;
+            }
+        }
+        bossLife(rdram, ctx, runtime);
+        bossLook(rdram, ctx, runtime);
+        torchFrame(rdram, ctx, runtime);
         if (g_wantBoss && g_body.frames % 6u == 0u && runtime->hasFunction(kGetBoss))
         {
             R5900Context own = *ctx;

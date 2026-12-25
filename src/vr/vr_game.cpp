@@ -679,4 +679,25 @@ const float *sotcVrGameMatrix(uint32_t context, uint32_t off)
     return nullptr;
 }
 
+// First person: the context the game's camera stands in, and in the game's own form the head's view (world to camera)
+// and the head's place in the world (vr_body.cpp's CULL_DEPTH). False: the context does not hold the head's camera now.
+bool sotcVrHeadView(uint32_t &context, float view[16], float eye[4])
+{
+    using namespace vrwide;
+    if (!g_ram || !g.wide || !g.own || !g.ctx)
+        return false;
+    float cur[16];
+    load(g.ctx + 0x1E0u, cur);
+    double V[16], Vi[16];
+    toD(g.ownView, V);
+    if (std::memcmp(cur, g.written, 64) != 0 || !inv(V, Vi))
+        return false;
+    context = g.ctx;
+    std::memcpy(view, g.ownView, 64);
+    for (int i = 0; i < 3; ++i)
+        eye[i] = static_cast<float>(Vi[12 + i]);
+    eye[3] = 1.0f;
+    return true;
+}
+
 PS2_REGISTER_GAME_OVERRIDE("SotC VR", "SCUS_974.72", 0u, 0u, apply)

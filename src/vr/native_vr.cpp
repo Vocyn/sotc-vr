@@ -208,8 +208,14 @@ namespace native_vr
             v.cullBack = std::clamp(envF("SOTC_VR_CULL_BACK", v.cullBack), 0.0f, 3.0f);
             v.camFollow = std::clamp(envF("SOTC_VR_CAM_FOLLOW", v.camFollow), -1.0f, 1.0f);
             v.bowTrigger = envB("SOTC_VR_BOW_TRIGGER", true);
+            v.bowArrow = envB("SOTC_VR_BOW_ARROW", true);
+            v.aimMark = std::clamp(static_cast<int>(envF("SOTC_VR_AIM_MARK", 1.0f)), 0, 2);
+            v.swordLight = std::clamp(static_cast<int>(envF("SOTC_VR_SWORD_LIGHT", 1.0f)), 0, 2);
             v.bowPose = envB("SOTC_VR_BOW_POSE", true);
             v.keepBody = envB("SOTC_VR_KEEP_BODY", true);
+            v.keepBig = envB("SOTC_VR_KEEP_BIG", true);
+            v.cullDepth = envB("SOTC_VR_CULL_DEPTH", true);
+            v.nearShow = envB("SOTC_VR_NEAR_SHOW", false);
             v.bodySquare = envB("SOTC_VR_BODY_SQUARE", true);
             v.bodyUpper = envB("SOTC_VR_BODY_UPPER", true);
             v.actionTrigger = envB("SOTC_VR_ACTION_TRIGGER", true);
@@ -220,6 +226,7 @@ namespace native_vr
             v.climbSnap = envB("SOTC_VR_CLIMB_SNAP", true);
             v.climbLedges = envB("SOTC_VR_CLIMB_LEDGES", false);
             v.ledgeLock = envB("SOTC_VR_LEDGE_LOCK", true);
+            v.skinKeep = std::clamp(envF("SOTC_VR_SKIN_KEEP", v.skinKeep), 0.0f, 0.5f);
             v.shakeLock = envB("SOTC_VR_SHAKE_LOCK", true);
             v.climbBody = envB("SOTC_VR_CLIMB_BODY", true);
             v.climbSwap = std::clamp(envF("SOTC_VR_CLIMB_SWAP", 0.20f), 0.0f, 0.5f);
@@ -228,11 +235,16 @@ namespace native_vr
             v.ledgeJumpWait = std::clamp(envF("SOTC_VR_LEDGE_JUMP_WAIT", 5.0f), 0.0f, 10.0f);
             v.climbOverJump = envB("SOTC_VR_CLIMB_OVER_JUMP", false);
             if (const char *c = env("SOTC_VR_BODY_SHOW"))
-                v.bodyShow = std::clamp(std::atoi(c), 0, 2);
+                v.bodyShow = std::clamp(std::atoi(c), 0, 3);
             v.climbOver = envF("SOTC_VR_CLIMB_OVER", 0.30f);
             v.climbPull = std::clamp(envF("SOTC_VR_CLIMB_PULL", 0.22f), 0.08f, 0.8f);
             v.climbReachUp = std::clamp(envF("SOTC_VR_CLIMB_REACH_UP", v.climbReachUp), -1.0f, 0.5f);
             v.climbReachOut = std::clamp(envF("SOTC_VR_CLIMB_REACH_OUT", v.climbReachOut), 0.1f, 1.0f);
+            v.climbLow = std::clamp(envF("SOTC_VR_CLIMB_LOW", v.climbLow), 0.0f, 1.0f);
+            v.climbFront = std::clamp(envF("SOTC_VR_CLIMB_FRONT", v.climbFront), 0.0f, 0.8f);
+            v.climbBoss = envB("SOTC_VR_CLIMB_BOSS", true);
+            v.earlyCatch = std::clamp(envF("SOTC_VR_EARLY_CATCH", 0.35f), 0.0f, 0.6f);
+            v.shakePull = envB("SOTC_VR_SHAKE_PULL", true);
             v.climbEase = std::clamp(envF("SOTC_VR_CLIMB_EASE", v.climbEase), 0.1f, 10.0f);
             v.climbView = std::clamp(envF("SOTC_VR_CLIMB_VIEW", v.climbView), 0.0f, 1.0f);
             v.vrMenu = envB("SOTC_VR_MENU", true);
@@ -249,9 +261,22 @@ namespace native_vr
             v.rideTurn = envB("SOTC_VR_RIDE_TURN", true);
             v.rideUp = std::clamp(envF("SOTC_VR_RIDE_UP", v.rideUp), -0.5f, 0.5f);
             v.rideBack = std::clamp(envF("SOTC_VR_RIDE_BACK", v.rideBack), -0.5f, 0.5f);
+            v.rideLean = std::clamp(envF("SOTC_VR_RIDE_LEAN", v.rideLean), 0.0f, 1.0f);
             v.rideFade = std::clamp(envF("SOTC_VR_RIDE_FADE", v.rideFade), 0.0f, 1.0f);
+            v.torchWave = envB("SOTC_VR_TORCH_WAVE", true);
             v.swingSpeed = std::clamp(envF("SOTC_VR_SWING_SPEED", v.swingSpeed), 0.5f, 15.0f);
             v.stabAnywhere = env("SOTC_VR_STAB") && std::strcmp(env("SOTC_VR_STAB"), "anywhere") == 0;
+            v.endlessGrip = envB("SOTC_VR_ENDLESS_GRIP", false);
+            v.grabAny = envB("SOTC_VR_GRAB_ANY", false);
+            v.stickBody = envB("SOTC_VR_STICK_BODY", true);
+            v.stabPower = std::clamp(envF("SOTC_VR_STAB_POWER", v.stabPower), 0.0f, 100.0f);
+            v.stabUndo = envF("SOTC_VR_STAB_UNDO", 1.0f) != 0.0f;
+            v.stabWait = std::clamp(envF("SOTC_VR_STAB_WAIT", v.stabWait), 0.0f, 2.0f);
+            v.stabCrouch = envF("SOTC_VR_STAB_CROUCH", 1.0f) != 0.0f;
+            v.stabFind = envF("SOTC_VR_STAB_FIND", 1.0f) != 0.0f;
+            v.stabFlat = envF("SOTC_VR_STAB_FLAT", 1.0f) != 0.0f;
+            v.stabEasy = envF("SOTC_VR_STAB_EASY", 1.0f) != 0.0f;
+            v.stabForward = envF("SOTC_VR_STAB_FORWARD", 1.0f) != 0.0f;
             v.stabTrigger = envF("SOTC_VR_STAB_TRIGGER", 1.0f) != 0.0f;
             if (v.playerHeight > 0.0f || v.worldScaleSet)
                 std::fprintf(stderr, "[vr-height] the world's scale is %.3f, %s: the player's height is not measured\n", v.worldScale,
@@ -279,6 +304,9 @@ namespace native_vr
             v.hudReuse = envB("SOTC_VR_HUD_REUSE", true);
             v.eyeWidth = static_cast<uint32_t>(std::max(0, std::atoi(env("SOTC_VR_EYE_WIDTH") ? env("SOTC_VR_EYE_WIDTH") : "0")));
             v.eyeScale = std::clamp(envF("SOTC_VR_EYE_SCALE", 1.0f), 0.25f, 2.0f);
+            v.eyeRes = std::clamp(envF("SOTC_VR_EYE_RES", 1.0f), 0.5f, 1.0f);
+            v.fastEdges = envB("SOTC_VR_FAST_EDGES", true);
+            v.autoRes = envB("SOTC_VR_AUTO_RES", false);
             v.hold = envB("SOTC_VR_HOLD", false);
             v.refresh = std::clamp(envF("SOTC_VR_REFRESH", 0.0f), 0.0f, 144.0f);
             v.forceRender = envB("SOTC_VR_FORCE_RENDER", false);
@@ -312,11 +340,13 @@ namespace native_vr
             v.holsters = envB("SOTC_VR_HOLSTERS", true);
             v.holstersClimbOff = envB("SOTC_VR_HOLSTERS_CLIMB_OFF", true);
             v.holsterSize = std::clamp(envF("SOTC_VR_HOLSTER_SIZE", v.holsterSize), 0.3f, 3.0f);
+            v.forearmTwist = std::clamp(envF("SOTC_VR_FOREARM_TWIST", v.forearmTwist), 0.0f, 1.0f);
             v.wristBack = std::clamp(envF("SOTC_VR_WRIST_BACK", v.wristBack), -0.2f, 0.3f);
             v.handPitchDeg = std::clamp(envF("SOTC_VR_HAND_PITCH", v.handPitchDeg), -180.0f, 180.0f);
             v.gripPitchDeg = std::clamp(envF("SOTC_VR_GRIP_PITCH", v.gripPitchDeg), -90.0f, 90.0f);
             v.xyMenu = envB("SOTC_VR_XY_MENU", true);
             v.rideASpur = envB("SOTC_VR_RIDE_A_SPUR", true);
+            v.rideLock = envB("SOTC_VR_RIDE_LOCK", true);
             v.dialogPad = envB("SOTC_VR_DIALOG_PAD", true);
             v.fakeHands = env("SOTC_VR_FAKE_HANDS") != nullptr;
             v.startDelayMs = std::clamp(std::atoi(env("SOTC_VR_START_DELAY_MS") ? env("SOTC_VR_START_DELAY_MS") : "0"), 0, 5000);
@@ -407,7 +437,7 @@ namespace native_vr
         // first person: the game thread's word to the pad, the pad's to the game thread
         std::atomic<bool> g_fpActive{false}, g_viewToggle{false};
         std::atomic<bool> g_gameDialog{false}; // the game's memory card save script runs (a shrine's save questions): the pad is the game's
-        std::atomic<float> g_fpBasis{0.0f}, g_turnStick{0.0f}, g_recentreYaw{0.0f}, g_stickX{0.0f}, g_stickF{0.0f};
+        std::atomic<float> g_fpBasis{0.0f}, g_turnStick{0.0f}, g_upStick{0.0f}, g_recentreYaw{0.0f}, g_stickX{0.0f}, g_stickF{0.0f};
         std::atomic<unsigned> g_recentres{0};
         std::atomic<bool> g_stickOn{false};
         std::atomic<uint64_t> g_gameTick{0};
@@ -417,7 +447,7 @@ namespace native_vr
         std::atomic<uint32_t> g_virtualButtons{0}, g_heldButtons{0};
         std::atomic<float> g_worldScale{0.0f}, g_bodyYaw{0.0f};
         std::atomic<bool> g_bodyYawSet{false}, g_gripHeld[2], g_inHolster[2], g_handTaken[2];
-        std::atomic<float> g_dim{0.0f};
+        std::atomic<float> g_dim{0.0f}, g_skinDark{0.0f};
         std::atomic<float> g_pulseAmp[2];
         std::atomic<double> g_pulseFor[2];
         std::atomic<double> g_virtualUntil{0.0};
@@ -466,12 +496,13 @@ namespace native_vr
     }
     void holdButtons(uint32_t mask) { g_heldButtons.store(mask, std::memory_order_relaxed); }
     void setHandTaken(int which, bool taken) { g_handTaken[which & 1].store(taken, std::memory_order_relaxed); }
+    void setSkinDark(float amount) { g_skinDark.store(amount, std::memory_order_relaxed); }
     void setDim(float amount) { g_dim.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed); }
     float dim(double now)
     {
         static double last = 0;
         static float shown = 0;
-        const float want = g_dim.load(std::memory_order_relaxed);
+        const float want = std::max(g_dim.load(std::memory_order_relaxed), g_skinDark.load(std::memory_order_relaxed));
         const double dt = last > 0 ? std::clamp(now - last, 0.0, 0.1) : 0.0;
         last = now;
         shown += (want - shown) * static_cast<float>(1.0 - std::exp(-dt / 0.07));
@@ -515,6 +546,15 @@ namespace native_vr
     {
         std::atomic<double> g_muteAt{-1.0};
     }
+    namespace
+    {
+        std::atomic<double> g_blockAt{-1.0};
+        std::atomic<bool> g_jumpAsked{false};
+    }
+    std::atomic<double> g_testTouchAt{-1.0};
+    void testTouch() { g_testTouchAt.store(nowS()); }
+    bool jumpAsked() { return g_jumpAsked.load(std::memory_order_relaxed); }
+    void blockJump(bool on) { g_blockAt.store(on ? nowS() : -1.0, std::memory_order_relaxed); }
     void muteStick(bool on) { g_muteAt.store(on ? nowS() : -1.0, std::memory_order_relaxed); }
     void pressButtons(uint32_t mask, double seconds)
     {
@@ -522,6 +562,20 @@ namespace native_vr
             return; // (no gesture answers the game's save questions)
         g_virtualButtons.store(mask, std::memory_order_relaxed);
         g_virtualUntil.store(nowS() + seconds, std::memory_order_relaxed);
+    }
+    namespace
+    {
+        std::atomic<float> g_handFloor[2] = {-1.0f, -1.0f}; // (eye thread) each hand over the STAGE floor, -1 unknown
+        std::atomic<bool> g_floorStanding{true};           // the last height read was a standing person's (or none was made)
+    }
+    float handOverFloor(int hand)
+    {
+        static const float test = [] { const char *v = std::getenv("SOTC_VR_TEST_HAND_FLOOR"); return v && *v ? static_cast<float>(std::atof(v)) : -1.0f; }();
+        if (test >= 0.0f)
+            return test;
+        if (hand < 0 || hand > 1 || !g_floorStanding.load(std::memory_order_relaxed))
+            return -1.0f;
+        return g_handFloor[hand].load(std::memory_order_relaxed);
     }
     bool headPose(float pos[3], float quat[4])
     {
@@ -555,20 +609,25 @@ namespace native_vr
     }
     namespace
     {
+        std::atomic<bool> g_stickBody{false};
         std::atomic<float> g_camFollowPush{0.0f};
         std::atomic<bool> g_camFollowOk{true}, g_camSenseOk{true};
         bool menuIsOpen();
     }
+    void setStickBody(bool on) { g_stickBody.store(on, std::memory_order_relaxed); }
     void firstPersonPad(float &lx, float &ly, float &rx, float &ry, float turn)
     {
         g_turnStick.store(turn, std::memory_order_relaxed);
+        g_upStick.store(-ry, std::memory_order_relaxed);
         if (!g_fpActive.load(std::memory_order_relaxed))
             return;
         // forward on the stick walks where the head looks: the stick turned by the view's turn from the game camera
         // (on the horse the stick goes to the game as it is held: forward is the way the horse goes, whichever way
         // the head looks. Turned by the head's way as on foot, a stick held forward rode him in circles: run ride-7)
         static const bool rawStick = std::getenv("SOTC_VR_TEST_STICK_RAW") != nullptr; // (tests: the stick goes to the game as it is held)
-        const float a = g_stickYawOn.load(std::memory_order_relaxed) || rawStick ? 0.0f : g_fpBasis.load(std::memory_order_relaxed) + g_headYaw.load(std::memory_order_relaxed);
+        const float a = g_stickYawOn.load(std::memory_order_relaxed) || g_stickBody.load(std::memory_order_relaxed) || rawStick ? 0.0f : g_fpBasis.load(std::memory_order_relaxed) + g_headYaw.load(std::memory_order_relaxed);
+        // (STICK_BODY: holding on, the game reads the stick by the surface he holds - forward up it, back off it - and
+        // not by its camera: runs sa*, sb* on a ledge, ga*, gc* on a grass wall, 2026-12-22)
         const float c = std::cos(a), s = std::sin(a), sx = lx, sf = -ly;
         lx = sx * c - sf * s;
         ly = -(sx * s + sf * c);
@@ -582,7 +641,7 @@ namespace native_vr
         if (follow != 0.0f && !g_stickYawOn.load(std::memory_order_relaxed) && g_camFollowOk.load(std::memory_order_relaxed) && !menuIsOpen())
         {
             static const float testOffset = std::getenv("SOTC_VR_TEST_CAM_OFFSET") ? static_cast<float>(std::atof(std::getenv("SOTC_VR_TEST_CAM_OFFSET")) * 3.14159265 / 180.0) : 0.0f; // (tests: the camera kept this far from the head's look)
-            float e = std::remainder(a + testOffset, 6.2831853f); // the head's look from the game camera, left positive
+            float e = std::remainder((rawStick || g_stickBody.load(std::memory_order_relaxed) ? g_fpBasis.load(std::memory_order_relaxed) + g_headYaw.load(std::memory_order_relaxed) : a) + testOffset, 6.2831853f); // the head's look from the game camera, left positive
             const float dead = 0.09f, full = 0.6f;   // about 5 and 34 degrees
             const float m = std::fabs(e) <= dead ? 0.0f : std::min(1.0f, (std::fabs(e) - dead) / (full - dead));
             // (the stick's sense is the game's camera option, normal or reversed, which the mod cannot read: if the
@@ -620,6 +679,7 @@ namespace native_vr
     void camFollowOk(bool ok) { g_camFollowOk.store(ok, std::memory_order_relaxed); }
     void camSenseOk(bool ok) { g_camSenseOk.store(ok, std::memory_order_relaxed); }
     float turnStick() { return g_turnStick.load(std::memory_order_relaxed); }
+    float upStick() { return g_upStick.load(std::memory_order_relaxed); }
     bool takeViewToggle() { return g_viewToggle.exchange(false); }
     float takeRecentreYaw() { return g_recentreYaw.exchange(0.0f); }
     unsigned recentres() { return g_recentres.load(std::memory_order_relaxed); }
@@ -882,6 +942,37 @@ namespace native_vr
         return g_markCount;
     }
 
+    namespace
+    {
+        float g_aimMark[3];
+        double g_aimMarkAt = -10.0;
+    }
+    void setAimMark(const float *p)
+    {
+        std::lock_guard<std::mutex> lock(g_markMutex);
+        if (p)
+            std::memcpy(g_aimMark, p, sizeof(g_aimMark));
+        g_aimMarkAt = p ? clockSeconds() : -10.0;
+    }
+    bool aimMark(float p[3])
+    {
+        std::lock_guard<std::mutex> lock(g_markMutex);
+        std::memcpy(p, g_aimMark, sizeof(g_aimMark));
+        return clockSeconds() - g_aimMarkAt < 0.25;
+    }
+    // (always the same size to the eye, 0.8 degrees across its half, and upright to the head)
+    void aimMarkCorners(const View &head, const float p[3], float out[4][3])
+    {
+        const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0};
+        float r[3], u[3];
+        quatRotate(head.quat, ex, r), quatRotate(head.quat, ey, u);
+        const float d[3] = {p[0] - head.pos[0], p[1] - head.pos[1], p[2] - head.pos[2]};
+        const float h = 0.014f * std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        for (int k = 0; k < 4; ++k)
+            for (int i = 0; i < 3; ++i)
+                out[k][i] = p[i] + r[i] * (k & 1 ? h : -h) + u[i] * (k & 2 ? -h : h);
+    }
+
     float headYaw(const View &v) { return yawOf(v.quat); }
 
     void cinemaCorners(float yaw, float height, float aspect, float out[4][3])
@@ -997,6 +1088,7 @@ namespace native_vr
             // [vr-perf]
             double perfSince = 0;
             uint64_t frames = 0, missed = 0, submitted = 0, fresh = 0, gpuN = 0, draws = 0, culled = 0, reused = 0;
+            uint32_t drawnW = 0, drawnH = 0, meshes = 0, textures = 0;
             double flatS = 0, hudS = 0, eyesS = 0, finishS = 0;
             double waitS = 0, gpuS = 0, eyeCpuS = 0, eyeCpuMax = 0;
             double periodMs = 0;
@@ -1235,6 +1327,17 @@ namespace native_vr
                     zone = 2; // lost from sight behind the head: still there for a moment
                 if (g_handTaken[h].load(std::memory_order_relaxed))
                     zone = 0; // (the string hand at the bow: its squeeze is the string's)
+                // (CLIMB_LOW: a hand reached down near the floor - to the fur at his feet - is not at the hip, though the
+                // hip zone hangs from the head and comes down with it when the player squats)
+                if (zone == 1 && s.climbHands && s.climbLow > 0.0f)
+                    if (const float fl = handOverFloor(h); fl >= 0.0f && fl < s.climbLow)
+                    {
+                        static uint64_t toldLow = 0;
+                        if (g_hol.zone[h] != 0 && ++toldLow <= 40u)
+                            std::fprintf(stderr, "[vr-hands] %s hand reached down %.2f m over the floor: no bow from the hip there (%llu such)\n", h ? "right" : "left", fl,
+                                         static_cast<unsigned long long>(toldLow));
+                        zone = 0;
+                    }
                 if (s.holstersClimbOff && zone == 1 && g_holdingOn.load(std::memory_order_relaxed))
                 {
                     // (holding on: a squeeze by the hip is a grab, never the bow. The sword behind the shoulder stays: in
@@ -1341,6 +1444,16 @@ namespace native_vr
                 hands[h].valid = true;
                 hands[h].quat[0] = hands[h].quat[3] = 0.70710678f; // held as a handle stands in a hand: the hand points ahead
                 grip[h] = 0.0f;
+                // SOTC_VR_FAKE_ROLL=<degrees>: both wrists turned that far palm up (mirrored), or "sweep": -150 to 150 and back in 4 s
+                static const char *const rollText = env("SOTC_VR_FAKE_ROLL");
+                if (rollText)
+                {
+                    const double u = std::fabs(std::fmod(std::max(0.0, t), 4.0) - 2.0) / 2.0;
+                    const double deg = std::strcmp(rollText, "sweep") == 0 ? 150.0 - 300.0 * u : std::atof(rollText);
+                    const float r = static_cast<float>(deg * kPi / 360.0) * (h ? 1.0f : -1.0f), c = std::cos(r), s = std::sin(r), k = 0.70710678f;
+                    // (the turn about the hand's own way, local -y, after the standing pose: q * (0 -s 0 c))
+                    hands[h].quat[0] = k * c, hands[h].quat[1] = -k * s, hands[h].quat[2] = -k * s, hands[h].quat[3] = k * c;
+                }
             }
             if (v && std::strcmp(v, "swing") == 0)
             {
@@ -1373,6 +1486,23 @@ namespace native_vr
                 fakeTurn(hands);
                 return;
             }
+            if (v && std::strcmp(v, "light") == 0)
+            {
+                // The sword held up over the eyes from 4 s on, its blade ahead (SOTC_VR_FAKE_BLADE=<degrees up>), sweeping
+                // from 90 degrees left to 90 right and back in 10 s.
+                static const float up = envF("SOTC_VR_FAKE_BLADE", 10.0f) * static_cast<float>(kPi / 360.0);
+                // (SOTC_VR_FAKE_LIGHT_LOW=1: the hand stays low and the left trigger, the action button, is held instead)
+                static const bool low = env("SOTC_VR_FAKE_LIGHT_LOW") != nullptr;
+                const float at[3] = {0.20f, t > 4.0 && !low ? 0.12f : -0.30f, -0.35f};
+                hands[0].trigger = low && t > 4.0 ? 1.0f : 0.0f;
+                const double u = std::fabs(std::fmod(std::max(0.0, t - 4.0), 10.0) - 5.0) / 5.0;
+                const float y = static_cast<float>((2.0 * u - 1.0) * kPi * 0.25), sy = std::sin(y), cy = std::cos(y), sp = std::sin(up), cp = std::cos(up);
+                const float q[4] = {cy * sp, sy * cp, -sy * sp, cy * cp};
+                for (int i = 0; i < 3; ++i)
+                    hands[1].pos[i] = at[i], hands[0].pos[i] = key[0][0][i];
+                std::memcpy(hands[1].quat, q, sizeof(q));
+                return;
+            }
             if (v && std::strcmp(v, "climb") == 0)
             {
                 // Hand over hand, a 4 s round, each hand in turn (the right one 2 s after the left): up and out ahead,
@@ -1390,13 +1520,40 @@ namespace native_vr
                     // SOTC_VR_FAKE_CLIMB_GAP=<s>: each hand lets go that long BEFORE the other closes (a sloppy swap),
                     // and starts back up as it opens. Without it the hands overlap by 0.4 s.
                     static const float gap = envF("SOTC_VR_FAKE_CLIMB_GAP", -0.4f);
-                    const double end = 2.2 - gap, back = gap > -0.4f ? end : 2.4;
-                    const float u = static_cast<float>(c < 0.6 ? 0.0 : c < 1.2 ? (c - 0.6) / 0.6 : c < back ? 1.0 : c < back + 0.6 ? 1.0 - (c - back) / 0.6 : 0.0);
+                    // SOTC_VR_FAKE_CLIMB_QUICK=1: held to 3.6 s, then up in 0.25 s and closed 0.35 s after that, as players reach
+                    static const bool quick = env("SOTC_VR_FAKE_CLIMB_QUICK") != nullptr;
+                    const double end = quick ? 3.6 : 2.2 - gap, back = quick ? 3.6 : gap > -0.4f ? end : 2.4, rise = quick ? 0.25 : 0.6;
+                    const float u = static_cast<float>(c < 0.6 ? 0.0 : c < 1.2 ? (c - 0.6) / 0.6 : c < back ? 1.0 : c < back + rise ? 1.0 - (c - back) / rise : 0.0);
                     hands[h].pos[0] = (h == 0 ? -0.20f : 0.20f) + way[0] * 0.35f * u;
                     hands[h].pos[1] = 0.05f + way[1] * 0.35f * u;
                     hands[h].pos[2] = -0.40f + way[2] * 0.35f * u;
                     grip[h] = c >= 0.2 && c < end ? 1.0f : 0.0f;
                     hands[h].grip = grip[h];
+                }
+                fakeTurn(hands);
+                return;
+            }
+            if (v && std::strcmp(v, "touch") == 0)
+            {
+                // Both hands held up ahead, open; closed FAKE_LATE_GAP seconds after he touches the colossus, for 3 s (a gap of 9: never)
+                static const double gap = envF("SOTC_VR_FAKE_LATE_GAP", 0.1f);
+                const double since = nowS() - g_testTouchAt.load();
+                for (int h = 0; h < 2; ++h)
+                {
+                    hands[h].pos[0] = h ? 0.2f : -0.2f, hands[h].pos[1] = 0.2f, hands[h].pos[2] = -0.45f;
+                    grip[h] = hands[h].grip = g_testTouchAt.load() > 0.0 && gap < 5.0 && since >= gap && since < gap + 3.0 ? 1.0f : 0.0f;
+                }
+                fakeTurn(hands);
+                return;
+            }
+            if (v && std::strcmp(v, "late") == 0)
+            {
+                // Both hands held up ahead, closed; from FAKE_LATE_FROM on opened for FAKE_LATE_GAP seconds every 5 s
+                static const double from = envF("SOTC_VR_FAKE_LATE_FROM", 4.0f), gap = envF("SOTC_VR_FAKE_LATE_GAP", 0.5f);
+                for (int h = 0; h < 2; ++h)
+                {
+                    hands[h].pos[0] = h ? 0.2f : -0.2f, hands[h].pos[1] = 0.2f, hands[h].pos[2] = -0.45f;
+                    grip[h] = hands[h].grip = t >= from && std::fmod(t - from, 5.0) < gap ? 0.0f : 1.0f;
                 }
                 fakeTurn(hands);
                 return;
@@ -1427,7 +1584,10 @@ namespace native_vr
                 struct Key { double at; float p[3]; };
                 static const Key path[] = {{0.0, {0.20f, -0.30f, -0.35f}}, {1.0, {0.20f, -0.30f, -0.35f}}, {1.5, {0.20f, 0.12f, -0.30f}}, {3.5, {0.20f, 0.12f, -0.30f}},
                                            {3.62, {0.20f, -0.35f, -0.35f}}, {4.4, {0.20f, -0.35f, -0.35f}}, {5.0, {0.20f, -0.30f, -0.35f}}, {6.0, {0.20f, -0.30f, -0.35f}}};
-                const double c = std::fmod(std::max(0.0, t), 6.0);
+                // (SOTC_VR_FAKE_STAB_UP=<s>: held up that long and not 2 s)
+                double c = std::fmod(std::max(0.0, t), 6.0);
+                if (const double up = std::clamp(static_cast<double>(envF("SOTC_VR_FAKE_STAB_UP", 2.0f)), 0.0, 2.0); c > 1.5 + up)
+                    c = std::min(5.999, c + 2.0 - up);
                 size_t k = 0;
                 while (k + 2 < sizeof(path) / sizeof(path[0]) && c >= path[k + 1].at)
                     ++k;
@@ -1438,6 +1598,91 @@ namespace native_vr
                 grip[0] = 1.0f, hands[0].grip = 1.0f;
                 // (the trigger held from before the raise to after the plunge; SOTC_VR_FAKE_STAB_TRIGGER=0: never)
                 hands[1].trigger = envF("SOTC_VR_FAKE_STAB_TRIGGER", 1.0f) != 0.0f && c >= 0.8 && c < 4.2 ? 1.0f : 0.0f;
+                fakeTurn(hands);
+                return;
+            }
+            if (v && std::strcmp(v, "stabsmall") == 0)
+            {
+                // The left hand holds on. The right stays 22 cm under the eyes, a 3 s round (STAB_EASY): the trigger squeezed at 0.8,
+                // and at 2.0 by turns a jab 17 cm down in 0.15 s, one 17 cm forward, or nothing; the trigger let go at 2.5.
+                const double round = std::fmod(std::max(0.0, t), 9.0), c = std::fmod(round, 3.0);
+                const int kind = static_cast<int>(round / 3.0);
+                const float u = static_cast<float>(std::clamp((c - 2.0) / 0.15, 0.0, 1.0) - std::clamp((c - 2.6) / 0.3, 0.0, 1.0)) * 0.17f;
+                hands[1].pos[0] = 0.22f, hands[1].pos[1] = -0.22f - (kind == 0 ? u : 0.0f), hands[1].pos[2] = -0.32f - (kind == 1 ? u : 0.0f);
+                hands[0].pos[0] = -0.20f, hands[0].pos[1] = 0.05f, hands[0].pos[2] = -0.40f;
+                grip[0] = 1.0f, hands[0].grip = 1.0f;
+                hands[1].trigger = c >= 0.8 && c < 2.5 ? 1.0f : 0.0f;
+                // (SOTC_VR_FAKE_STAB_GRAB=<s>: the grip closes that long after the trigger, a whole hand taking hold: no stab)
+                if (const float grab = envF("SOTC_VR_FAKE_STAB_GRAB", 0.0f); grab > 0.0f && c >= 0.8 + grab && c < 2.5)
+                    grip[1] = 1.0f, hands[1].grip = 1.0f;
+                fakeTurn(hands);
+                return;
+            }
+            if (v && std::strcmp(v, "stabsag") == 0)
+            {
+                // The left hand holds on. The right, a 6 s round with the trigger held from 0.8 to 5.0: up 42 cm in 0.4 s at 1.0, sinks
+                // 18 cm in 0.28 s at 1.9 (a raise that went too high), stays there, and is plunged 40 cm in 0.15 s at 4.2: one stab, at 4.2.
+                struct Key { double at; float y; };
+                static const Key path[] = {{0.0, -0.30f}, {1.0, -0.30f}, {1.4, 0.12f}, {1.9, 0.12f}, {2.18, -0.06f}, {4.2, -0.06f}, {4.35, -0.46f}, {5.0, -0.46f}, {5.5, -0.30f}, {6.0, -0.30f}};
+                const double c = std::fmod(std::max(0.0, t), 6.0);
+                size_t k = 0;
+                while (k + 2 < sizeof(path) / sizeof(path[0]) && c >= path[k + 1].at)
+                    ++k;
+                const float u = static_cast<float>(std::clamp((c - path[k].at) / (path[k + 1].at - path[k].at), 0.0, 1.0));
+                hands[1].pos[0] = 0.20f, hands[1].pos[1] = path[k].y + (path[k + 1].y - path[k].y) * u, hands[1].pos[2] = -0.33f;
+                hands[0].pos[0] = -0.20f, hands[0].pos[1] = 0.05f, hands[0].pos[2] = -0.40f;
+                grip[0] = 1.0f, hands[0].grip = 1.0f;
+                hands[1].trigger = c >= 0.8 && c < 5.0 ? 1.0f : 0.0f;
+                fakeTurn(hands);
+                return;
+            }
+            if (v && std::strcmp(v, "stabfast") == 0)
+            {
+                // The left hand holds on. The right stabs without end as a player did at the fourth colossus: up in 0.25 s, held
+                // 0.75 s, down 0.45 m in 0.2 s, 0.6 s below: a round of 1.8 s, against the colossus's own shakes.
+                const double c = std::fmod(std::max(0.0, t), 1.8);
+                const double u = c < 0.25 ? c / 0.25 : c < 1.0 ? 1.0 : c < 1.2 ? 1.0 - (c - 1.0) / 0.2 : 0.0;
+                hands[1].pos[0] = 0.20f, hands[1].pos[1] = static_cast<float>(-0.33 + 0.45 * u), hands[1].pos[2] = -0.35f;
+                hands[0].pos[0] = -0.20f, hands[0].pos[1] = 0.05f, hands[0].pos[2] = -0.40f;
+                grip[0] = 1.0f, hands[0].grip = 1.0f;
+                hands[1].trigger = envF("SOTC_VR_FAKE_STAB_TRIGGER", 1.0f) != 0.0f ? 1.0f : 0.0f;
+                fakeTurn(hands);
+                return;
+            }
+            if (v && (std::strcmp(v, "thrust") == 0 || std::strcmp(v, "thrusthip") == 0))
+            {
+                // The left hand holds on. The right, a 6 s round: pulled straight back in 0.5 s at 1.0, held there, thrust
+                // forward in 0.15 s at 3.5. "thrusthip": it lies beside the hip already as the trigger is squeezed at 1.6.
+                struct Key { double at; float p[3]; };
+                static const bool hip = std::strcmp(v, "thrusthip") == 0;
+                static const Key chest[] = {{0.0, {0.20f, -0.25f, -0.40f}}, {1.0, {0.20f, -0.25f, -0.40f}}, {1.5, {0.25f, -0.28f, -0.02f}}, {3.5, {0.25f, -0.28f, -0.02f}},
+                                            {3.65, {0.15f, -0.22f, -0.50f}}, {4.4, {0.15f, -0.22f, -0.50f}}, {5.0, {0.20f, -0.25f, -0.40f}}, {6.0, {0.20f, -0.25f, -0.40f}}},
+                                 low[] = {{0.0, {0.20f, -0.50f, -0.35f}}, {0.8, {0.20f, -0.50f, -0.35f}}, {1.2, {0.24f, -0.58f, 0.05f}}, {3.5, {0.24f, -0.58f, 0.05f}},
+                                          {3.65, {0.15f, -0.45f, -0.45f}}, {4.4, {0.15f, -0.45f, -0.45f}}, {5.0, {0.20f, -0.50f, -0.35f}}, {6.0, {0.20f, -0.50f, -0.35f}}};
+                const Key *path = hip ? low : chest;
+                const double c = std::fmod(std::max(0.0, t), 6.0);
+                size_t k = 0;
+                while (k + 2 < 8u && c >= path[k + 1].at)
+                    ++k;
+                const float u = static_cast<float>(std::clamp((c - path[k].at) / (path[k + 1].at - path[k].at), 0.0, 1.0));
+                for (int i = 0; i < 3; ++i)
+                    hands[1].pos[i] = path[k].p[i] + (path[k + 1].p[i] - path[k].p[i]) * u;
+                hands[0].pos[0] = -0.20f, hands[0].pos[1] = 0.05f, hands[0].pos[2] = -0.40f;
+                grip[0] = 1.0f, hands[0].grip = 1.0f;
+                // (SOTC_VR_FAKE_STAB_TRIGGER=0: never squeezed; 2: let go again with the hand still back)
+                const float trigger = envF("SOTC_VR_FAKE_STAB_TRIGGER", 1.0f);
+                hands[1].trigger = trigger != 0.0f && c >= (hip ? 1.6 : 0.8) && c < (trigger == 2.0f ? 3.0 : 4.2) ? 1.0f : 0.0f;
+                fakeTurn(hands);
+                return;
+            }
+            if (v && std::strcmp(v, "wave") == 0)
+            {
+                // The burning stick waved to and fro before him: 3 s at rest, then 3 s of waving, 0.6 s to and fro, again and again
+                const double c = std::fmod(std::max(0.0, t), 6.0);
+                const float a = c < 3.0 ? 0.0f : static_cast<float>(std::sin((c - 3.0) * 2.0 * kPi / 0.6));
+                hands[1].pos[0] = 0.10f + 0.40f * a, hands[1].pos[1] = -0.25f, hands[1].pos[2] = -0.45f;
+                for (int i = 0; i < 3; ++i)
+                    hands[0].pos[i] = key[0][0][i];
                 fakeTurn(hands);
                 return;
             }
@@ -1478,8 +1723,10 @@ namespace native_vr
                                            {3.0, {0.05f, -0.12f, -0.05f}},  {5.2, {0.05f, -0.12f, -0.05f}},  {6.0, {0.20f, -0.30f, -0.35f}},  {7.2, {0.20f, -0.30f, -0.35f}},
                                            {7.8, {-0.10f, -0.15f, -0.42f}}, {8.1, {-0.10f, -0.15f, -0.42f}}, {8.5, {0.00f, -0.13f, -0.20f}},  {8.8, {0.00f, -0.13f, -0.20f}},
                                            {9.5, {0.20f, -0.30f, -0.35f}},  {10.0, {0.20f, -0.30f, -0.35f}}};
-                const double c = std::fmod(std::max(0.0, t), 10.0);
-                const bool high = static_cast<int>(std::max(0.0, t) / 10.0) % 2 == 1;
+                // (FAKE_BOW_DRAW: from the second round on the draw is held)
+                static const bool holdDraw = env("SOTC_VR_FAKE_BOW_DRAW") != nullptr;
+                const double c = holdDraw && t > 14.0 ? 4.5 : std::fmod(std::max(0.0, t), 10.0);
+                const bool high = !holdDraw && static_cast<int>(std::max(0.0, t) / 10.0) % 2 == 1;
                 size_t k = 0;
                 while (k + 2 < sizeof(path) / sizeof(path[0]) && c >= path[k + 1].at)
                     ++k;
@@ -1492,7 +1739,18 @@ namespace native_vr
                     hands[1].pos[i] = p0 + (p1 - p0) * u;
                     hands[0].pos[i] = bowHand[i];
                 }
-                hands[1].trigger = (c >= 2.2 && c < 5.0) || (c >= 6.5 && c < 7.0) ? 1.0f : 0.0f;
+                // SOTC_VR_FAKE_BOW_DRAW=<x>,<y>,<z>: the string drawn back to there instead of the cheek, the bow hand 10 cm further right (so that the arrow is in view)
+                static float drawTo[3];
+                static const bool drawSet = env("SOTC_VR_FAKE_BOW_DRAW") && std::sscanf(env("SOTC_VR_FAKE_BOW_DRAW"), "%f,%f,%f", &drawTo[0], &drawTo[1], &drawTo[2]) == 3;
+                if (drawSet)
+                {
+                    hands[0].pos[0] += 0.10f;
+                    if (c >= 2.4 && c < 5.2)
+                        for (int i = 0; i < 3; ++i)
+                            hands[1].pos[i] = path[3].p[i] + (drawTo[i] - path[3].p[i]) * static_cast<float>(std::clamp((c - 2.4) / 0.6, 0.0, 1.0));
+                }
+                static const float letGo = envF("SOTC_VR_FAKE_BOW_LET", 5.0f); // (the string let go then: a shorter draw)
+                hands[1].trigger = (c >= 2.2 && c < letGo) || (c >= 6.5 && c < 7.0) ? 1.0f : 0.0f;
                 grip[1] = c >= 8.0 && c < 8.6 ? 1.0f : 0.0f;
                 hands[1].grip = grip[1];
                 fakeTurn(hands);
@@ -1512,7 +1770,7 @@ namespace native_vr
                 if (phase == 5 && (in < 1.6 || (in > 2.4 && in < 3.2)))
                     grip[0] = 1.0f;
             }
-            else if (env("SOTC_VR_FAKE_SQUEEZE") && std::fmod(std::max(0.0, t), 3.0) > 2.0)
+            else if (const char *sq = env("SOTC_VR_FAKE_SQUEEZE"); sq && (std::strcmp(sq, "long") == 0 ? std::fmod(std::max(0.0, t), 9.0) > 1.0 : std::fmod(std::max(0.0, t), 3.0) > 2.0)) // ("long": 8 s in every 9)
                 grip[0] = grip[1] = 1.0f; // (held where they are, both squeeze for 1 s in every 3)
             if (still && env("SOTC_VR_FAKE_TRIGGER") && std::fmod(std::max(0.0, t), 4.0) > 3.5)
                 hands[std::strcmp(env("SOTC_VR_FAKE_TRIGGER"), "left") == 0 ? 0 : 1].trigger = 1.0f; // (held where it is, the right trigger, or with "left" the left, squeezed for 0.5 s in every 4)
@@ -1558,6 +1816,7 @@ namespace native_vr
             }
             std::nth_element(h.eyes.begin(), h.eyes.begin() + h.eyes.size() / 2, h.eyes.end());
             const float eye = h.eyes[h.eyes.size() / 2], height = eye / 0.936f;
+            g_floorStanding.store(height >= 1.40f && height <= 2.20f, std::memory_order_relaxed);
             if (height >= 1.40f && height <= 2.20f)
             {
                 // (his eyes on the player's: the ground under him where the player's floor is)
@@ -1981,6 +2240,33 @@ namespace native_vr
                          drawnPlay > 0 ? static_cast<double>(x.culled) / drawnPlay : 0.0,
                          static_cast<unsigned long long>(x.scenes[0]), static_cast<unsigned long long>(x.scenes[1]), static_cast<unsigned long long>(x.scenes[2]),
                          static_cast<unsigned long long>(x.reused), x.flatS / n * 1e3, x.hudS / n * 1e3, x.eyesS / n * 1e3, x.finishS / n * 1e3);
+            // What a draw call costs the eye thread. In every session longer than some 8 minutes on Virtual Desktop's
+            // runtime (eye frame 33 400 to 33 800 on seven builds), and at eye frame 96 000 in a player's on SteamVR's,
+            // it went from about 1.1 us to 4 or 5 and stayed there; a run without a headset passes both counts with
+            // nothing happening. Logged with what could tell why: the process's handles, the caches, the frame count.
+            {
+                static uint64_t eyeFrames = 0;
+                static double best = 0.0;
+                static int high = 0;
+                static bool told = false;
+                eyeFrames += x.frames;
+                const double us = x.draws > 0 && x.eyesS > 0 ? x.eyesS * 1e6 / (2.0 * static_cast<double>(x.draws)) : 0.0;
+                DWORD handles = 0;
+                GetProcessHandleCount(GetCurrentProcess(), &handles);
+                std::fprintf(stderr, "[vr-cost] a draw call %.2f us (over %.0f draws an eye), eyes drawn at %ux%u, eye frames so far %llu, handles %lu, models %u, textures %u\n", us,
+                             drawnPlay > 0 ? static_cast<double>(x.draws) / drawnPlay : 0.0, x.drawnW, x.drawnH, static_cast<unsigned long long>(eyeFrames), static_cast<unsigned long>(handles),
+                             x.meshes, x.textures);
+                if (us > 0.0 && drawnPlay > 100.0 && static_cast<double>(x.draws) / drawnPlay > 500.0)
+                {
+                    best = best > 0.0 ? std::min(best, us) : us;
+                    high = us > best * 2.2 ? high + 1 : 0;
+                    if (high == 2 && !told)
+                    {
+                        told = true;
+                        std::fprintf(stderr, "[vr-cost] THE STEP: a draw call costs %.2f us now, %.2f at best before; eye frame %llu, %.0f s in\n", us, best, static_cast<unsigned long long>(eyeFrames), now);
+                    }
+                }
+            }
             x.perfSince = now;
             x.frames = x.missed = x.submitted = x.fresh = x.gpuN = x.draws = x.culled = x.reused = 0;
             x.waitS = x.gpuS = x.eyeCpuS = x.eyeCpuMax = x.flatS = x.hudS = x.eyesS = x.finishS = 0;
@@ -2545,6 +2831,13 @@ namespace native_vr
                     {
                         toPlay(&loc.pose.orientation.x, &loc.pose.position.x, hands[h].quat, hands[h].pos);
                         hands[h].valid = true;
+                        // (its height over the room's floor, for a reach down to the fur at his feet: CLIMB_LOW)
+                        XrSpaceLocation fl{XR_TYPE_SPACE_LOCATION};
+                        g_handFloor[h].store(x.stage && XR_SUCCEEDED(a.xrLocateSpace(g_act.handSpace[h], x.stage, f.displayTime, &fl)) &&
+                                                     (fl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+                                                 ? fl.pose.position.y
+                                                 : -1.0f,
+                                             std::memory_order_relaxed);
                         hands[h].grip = g_pl.grip[h];
                         hands[h].trigger = g_pl.trigger[h];
                     }
@@ -2836,6 +3129,9 @@ namespace native_vr
         x.eyeCpuMax = std::max(x.eyeCpuMax, n.busyMs / 1e3);
         if (n.gpuMs > 0)
             x.gpuS += n.gpuMs / 1e3, ++x.gpuN;
+        if (n.w)
+            x.drawnW = n.w, x.drawnH = n.h;
+        x.meshes = n.meshes, x.textures = n.textures;
         x.fresh += n.fresh ? 1u : 0u;
         x.reused += n.reused ? 1u : 0u;
         x.draws += n.draws;
@@ -2932,6 +3228,17 @@ namespace native_vr
         buttons = g_padButtons;
         for (int i = 0; i < 4; ++i)
             axes[i] = g_padAxes[i];
+        // (tests, SOTC_VR_FAKE_B=<every, s>,<held, s>: B on the player's own controller)
+        if (static const char *fb = std::getenv("SOTC_VR_FAKE_B"); fb && *fb)
+        {
+            static const double every = std::max(0.5, std::atof(fb)), held = std::strchr(fb, ',') ? std::atof(std::strchr(fb, ',') + 1) : 0.15;
+            if (std::fmod(nowS(), every) < held)
+                buttons |= kTriangle;
+        }
+        const bool asks = menuIsOpen() || g_gameDialog.load(std::memory_order_relaxed); // (a menu or a save question takes the player's own B)
+        g_jumpAsked.store((buttons & kTriangle) != 0u && !asks, std::memory_order_relaxed);
+        if (const double at = g_blockAt.load(std::memory_order_relaxed); at >= 0.0 && nowS() - at < 0.2 && !asks)
+            buttons &= ~kTriangle;
         // (buttons the mod itself presses: a holster's weapon change)
         // (none of them while the VR menu is open: a swing or a squeeze made over the menu is not the game's; nor while
         // the game asks its save questions: a held string or sword would answer them)

@@ -66,6 +66,14 @@ void main()
     }
     else if (uMode == 1) // a premultiplied picture over what's there (the HUD plane)
         oColor = texture(uTex, vUV) * uScale;
+    else if (uMode == 3) // the bow's mark: a ring and a dot, dark at their edges so that they show on anything
+    {
+        float r = length(vUV - 0.5) * 2.0, w = fwidth(r);
+        float ring = abs(r - 0.70), body = 1.0 - smoothstep(0.09, 0.09 + w, ring), dot_ = 1.0 - smoothstep(0.12, 0.12 + w, r);
+        float dark = max(1.0 - smoothstep(0.18, 0.18 + w, ring), 1.0 - smoothstep(0.21, 0.21 + w, r));
+        float lit = max(body, dot_), a = max(lit, dark * 0.45) * uScale;
+        oColor = vec4(vec3(1.0, 0.62, 0.16) * lit * uScale, a);
+    }
     else // the HUD's colour and alpha from its picture over black (uTex) and over white (uTex2)
     {
         vec3 b = texture(uTex, vUV).rgb, w = texture(uTex2, vUV).rgb;
@@ -131,6 +139,22 @@ void main()
                 native_vr::project(eye, corners[k], out[k]);
                 out[k][2] = 0.0f; // depth unused (no depth test); kept inside the near and far planes
             }
+        }
+        // The drawn bow's mark (AIM_MARK) at its place in the world, over an eye's picture (fx, fy: the part of it shown).
+        template <class F>
+        void vrAimMark(const F &f, const native_vr::View &eye, float fx, float fy, float fade)
+        {
+            float p[3], corners[4][3], q[4][4];
+            if (!native_vr::aimMark(p))
+                return;
+            native_vr::aimMarkCorners(f.head, p, corners);
+            vrPanel(eye, corners, q);
+            for (int k = 0; k < 4; ++k)
+                q[k][0] /= fx, q[k][1] /= fy;
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            vrQuad(q, 3, fade, 0);
+            glDisable(GL_BLEND);
         }
         void vrBindImage(GLuint texture, uint32_t w, uint32_t h)
         {
@@ -210,6 +234,8 @@ void main()
                 native_vr::makeDir(s.dumpDir);
             const bool identity = s.eyeMode == EyeMode::Identity;
             static const bool cullCheck = std::getenv("SOTC_VR_CULL_CHECK") != nullptr;
+            // SOTC_VR_EDGE_CHECK=1 (tests): both pictures are the left eye's view, the second with leaves and fur drawn as the port does
+            static const bool edgeCheck = std::getenv("SOTC_VR_EDGE_CHECK") != nullptr;
             native_vr::testStartDelay();
             int scene = -1;       // shown: 0 the world around the head, 1 the flat picture on a screen (cutscenes, menus)
             int wantOther = 0;    // fresh frames in a row that want the other scene
@@ -225,6 +251,9 @@ void main()
             bool lastWorld = false;  // the pictures last sent were the world's, fully faded in
             bool tight = false;      // REDRAW=auto: the frame time is short, so frames without a new game frame send the last pictures again
             double workMs = 0;       // a drawn world frame's time on this thread, smoothed
+            float autoScale = 1.0f; // AUTO_RES: on top of EYE_RES
+            double autoGpu = 0.0, autoCpu = 0.0, autoAt = 0.0;
+            uint32_t autoN = 0;
             uint32_t cullChecks = 0;
             uint64_t hudHash = 0;
             int hudAge = 0;
@@ -366,7 +395,10 @@ void main()
                 const bool screen = canDraw && !world && scene == 1 && flatValid;
                 const uint32_t ew = m_eyeW, eh = m_eyeH;
                 // (the purity test draws the eyes at the flat picture's size, to compare pixel for pixel)
-                const uint32_t rw = identity && flatValid ? flatW : ew, rh = identity && flatValid ? flatH : eh;
+                // (EYE_RES and AUTO_RES: the eyes drawn smaller than the headset's pictures, and stretched as they are copied)
+                const float res = std::clamp(s.eyeRes * (s.autoRes ? autoScale : 1.0f), 0.5f, 1.0f);
+                const auto part = [&](uint32_t full) { return res >= 0.999f ? full : (static_cast<uint32_t>(static_cast<float>(full) * res) + 4u) & ~7u; };
+                const uint32_t rw = identity && flatValid ? flatW : part(ew), rh = identity && flatValid ? flatH : part(eh);
                 GLuint pic[2] = {0, 0};
                 bool hudShown = false;
                 double gpuMs = 0.0;
@@ -376,6 +408,20 @@ void main()
                 const float fade = std::min(switchAt < 0 ? 1.0f : static_cast<float>(std::clamp((f.now - switchAt - 0.25) / 0.35, 0.0, 1.0)),
                                             cutAt < 0 ? 1.0f : static_cast<float>(std::clamp((f.now - cutAt - 0.06) / 0.30, 0.0, 1.0))) *
                                    (1.0f - native_vr::dim(f.now));
+                // (a picture darkened for longer than half a second is written down with what did it)
+                {
+                    static double darkFrom = -1;
+                    static int told = 0;
+                    if (world && fade < 0.2f && darkFrom < 0)
+                        darkFrom = f.now;
+                    else if (darkFrom >= 0 && (fade >= 0.2f || !world))
+                    {
+                        if (f.now - darkFrom > 0.5 && ++told <= 60)
+                            std::fprintf(stderr, "[vr] the picture was dark for %.2f s (now: scene change %.1f s ago, view jump %.1f s ago, darkened by the game thread %.2f)\n", f.now - darkFrom,
+                                         switchAt < 0 ? -1.0 : f.now - switchAt, cutAt < 0 ? -1.0 : f.now - cutAt, static_cast<double>(native_vr::dim(f.now)));
+                        darkFrom = -1;
+                    }
+                }
                 const bool dumpNow = s.dumpEvery && f.index % static_cast<uint64_t>(s.dumpEvery) == 0u && native_vr::gameTick() >= s.dumpFrom;
                 // No new game frame and the last pictures were this scene's: they can go out again as they are, and
                 // the runtime turns them to where the head is now.
@@ -419,13 +465,14 @@ void main()
                         // (EYE_CULL=check: both pictures are the left eye's view, the second with nothing left out)
                         float G[2][16];
                         for (int k = 0; k < 2; ++k)
-                            native_vr::eyeMatrix(in[k], f.eye[s.eyeCullCheck ? 0 : e], identity ? EyeMode::Identity : EyeMode::Gameplay, G[k]);
+                            native_vr::eyeMatrix(in[k], f.eye[s.eyeCullCheck || edgeCheck ? 0 : e], identity ? EyeMode::Identity : EyeMode::Gameplay, G[k]);
                         r->vrNoCull = s.eyeCullCheck && e == 1;
+                        r->vrOldEdges = edgeCheck && e == 1;
                         pic[e] = r->vrRender(e, Renderer::kVrEye, G, in, rw, rh, false, identity);
                         if (e == 0)
                             eyeDraws = r->vrPassDrawn, eyeCulled = r->vrPassCulled;
                     }
-                    r->vrNoCull = false;
+                    r->vrNoCull = r->vrOldEdges = false;
                     note.eyesMs = (native_vr::clockSeconds() - t1) * 1e3;
                     if (s.eyeCullCheck && fresh && !identity && (cullChecks++ % 20u) == 0u)
                     {
@@ -478,12 +525,13 @@ void main()
                             {
                                 float corners[4][3], q[4][4];
                                 native_vr::hudCorners(f.head, 0.75f, corners);
-                                vrPanel(f.eye[e], corners, q);
+                                vrPanel(f.eye[edgeCheck ? 0 : e], corners, q);
                                 glEnable(GL_BLEND);
                                 glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                                 vrQuad(q, 1, fade, m_vgl.hud.texture);
                                 glDisable(GL_BLEND);
                             }
+                            vrAimMark(f, f.eye[edgeCheck ? 0 : e], 1.0f, 1.0f, fade);
                         }
                         else
                         {
@@ -519,6 +567,15 @@ void main()
                                 std::fprintf(stderr, "[vr-dump] eye frame %llu: the %s controller is at pixel %.0f %.0f of the left eye's picture (%.2f m ahead)\n",
                                              static_cast<unsigned long long>(f.index), h ? "right" : "left", (c[0] / c[3] * 0.5f + 0.5f) * static_cast<float>(ew),
                                              (0.5f - c[1] / c[3] * 0.5f) * static_cast<float>(eh), c[3]);
+                        }
+                        {
+                            float m[3], c[4];
+                            if (native_vr::aimMark(m))
+                            {
+                                native_vr::project(f.eye[0], m, c);
+                                std::fprintf(stderr, "[vr-dump] eye frame %llu: the bow's mark is at pixel %.0f %.0f of the left eye's picture (%.2f m ahead)\n", static_cast<unsigned long long>(f.index),
+                                             (c[0] / c[3] * 0.5f + 0.5f) * static_cast<float>(ew), (0.5f - c[1] / c[3] * 0.5f) * static_cast<float>(eh), c[3]);
+                            }
                         }
                         {
                             float marks[8][3], c[4];
@@ -633,6 +690,30 @@ void main()
                     note.handed = queued && !uploadsOnly;
                     note.scene = !(drawn || resubmit) ? "none" : world ? "play" : "screen";
                     note.draws = eyeDraws, note.culled = eyeCulled;
+                    if (world && !reuse)
+                        note.w = rw, note.h = rh;
+                    note.meshes = static_cast<uint32_t>(r->meshes.size()), note.textures = static_cast<uint32_t>(r->textures.size());
+                    // AUTO_RES: every 3 s, one step of a tenth. Down when the graphics card needs more than 0.95 of a
+                    // frame and it is the card, not the draw calls, that takes the time; up when a step more still fits.
+                    if (s.autoRes && world && !reuse && gpuMs > 0.0)
+                    {
+                        autoGpu += gpuMs, autoCpu += note.eyesMs, ++autoN;
+                        if (autoAt <= 0.0)
+                            autoAt = f.now;
+                        if (f.now - autoAt >= 3.0 && autoN >= 60u)
+                        {
+                            const double period = f.period > 0 ? static_cast<double>(f.period) / 1e6 : 1000.0 / 72.0, gpu = autoGpu / autoN, cpu = autoCpu / autoN;
+                            const float was = autoScale;
+                            if (gpu > 0.95 * period && cpu < 0.7 * gpu)
+                                autoScale = std::max(0.6f, autoScale - 0.1f);
+                            else if (gpu < 0.62 * period)
+                                autoScale = std::min(1.0f, autoScale + 0.1f);
+                            static uint32_t told = 0;
+                            if (autoScale != was && ++told <= 200u)
+                                std::fprintf(stderr, "[vr] eye picture size: %.0f%% now (the graphics card took %.1f ms of %.1f, the draw calls %.1f)\n", 100.0 * std::clamp(s.eyeRes * autoScale, 0.5f, 1.0f), gpu, period, cpu);
+                            autoGpu = autoCpu = 0.0, autoN = 0, autoAt = f.now;
+                        }
+                    }
                     native_vr::notePerf(note);
                 }
                 // ---- the desktop window: what the left eye sees, once per game frame, after the eyes went out ----
@@ -667,6 +748,7 @@ void main()
                         vrQuad(q, 1, fade, m_vgl.hud.texture);
                         glDisable(GL_BLEND);
                     }
+                    vrAimMark(f, f.eye[0], fx, fy, fade);
                     if (dumpNow)
                         vrDump("vr-mirror", f.index, m.texture, mw, mh, "(the desktop window's picture)");
 #ifdef PS2X_NATIVE_GL_SHARED

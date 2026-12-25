@@ -18,8 +18,12 @@ to install. You need the port 1.2.38 with your own disc imported first (below). 
 [releases page](https://github.com/Vocyn/sotc-vr/releases).
 Every button and combination is on the [controls page](docs/CONTROLS.md).
 
-> **Early alpha.** It has been played by one person, on a Meta Quest 3 through Virtual Desktop, at the first colossus.
-> Expect rough edges, and keep the flat game for anything you care about.
+The download is the last release, v0.1.3-alpha. The source here is newer, and its latest parts have not been played in a headset yet: easier stabs from any
+position, swimming where you look, a bow on Agro that waits for you, a hands-only view, and many fixes from player reports
+([newest notes](docs/REPORTS-2026-12-25.md)). To try it, use the green **Code** button, **Download ZIP**, and install it the same way.
+
+> **Early alpha.** It is made and tested on a Meta Quest 3 through Virtual Desktop, at the first colossus. A player on a PS VR2 has
+> sent reports from as far as the thirteenth. Expect rough edges, and keep the flat game for anything you care about.
 
 **No part of the game is in this repository.** The mod is source code only. `install.cmd` rebuilds the game on your
 own PC from what the port made from **your own disc**, the same way the port does. Never upload the built
@@ -32,8 +36,8 @@ own PC from what the port made from **your own disc**, the same way the port doe
 - **The port, version 1.2.38 exactly.** Newer versions of the port are not supported yet. Download
   `ShadowOfTheColossusPC-1.2.38-windows-x86_64.zip` from the port's
   [1.2.38 release](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/releases/tag/v1.2.38).
-- **A PC VR headset with an OpenXR runtime**: SteamVR, Virtual Desktop or Meta Quest Link. Only a Quest 3 on Virtual
-  Desktop at 72 Hz has been tried.
+- **A PC VR headset with an OpenXR runtime**: SteamVR, Virtual Desktop or Meta Quest Link. Tried so far: a Quest 3 on
+  Virtual Desktop at 72 Hz, and by one player a PS VR2.
 
 ## Install
 
@@ -68,7 +72,8 @@ and the VR menu row that switches each one off.
 | Bow out: hold the right trigger, pull back, let go | Shoot an arrow along the line of your hands |
 | Hand to your mouth and squeeze a trigger | Call Agro |
 | Squeeze a grip on a wall, ledge or a colossus's fur | Hold on. Pull with your hands to climb |
-| Holding on with the sword out: hold the right trigger, raise your hand, bring it down | Stab |
+| Holding on with the sword out: hold the right trigger with your hand a bit up or out, then jab down or forward | Stab. Up to v0.1.3: raise your hand and bring it down |
+| Swimming: left stick | Swim where you look (newer than v0.1.3) |
 | On a ledge: pull your hands sideways, or push the left stick | Move along the ledge |
 | B | Jump where you look; get on and off Agro |
 | A | Crouch, or hold on. On Agro: spur him (Y does too) |
@@ -94,7 +99,8 @@ also start with a setting, for example `play-vr.cmd --set SOTC_VR_GRIP_PITCH=30`
 
 ## Known problems
 
-- Only the first colossus has been played in VR. The rest of the game should work but is untried.
+- The fixes are tested at the first colossus only. The rest of the game is known from one player's reports.
+- Rarely he comes off a colossus in a shake although you hold on and he has grip left.
 - The game's own menus are shown on a flat screen in front of you.
 - The sword does not yet land exactly where your blade hits.
 - Wander's hands can glitch while riding Agro.

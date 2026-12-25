@@ -36,6 +36,7 @@
         // backdrop stretched over the picture (the PS2's bgEnd). Over an eye's 90 degrees that is 3 texels a degree.
         // An eye pass keeps the copy at this fraction of its own size instead (0: the PS2's size).
         float vrFar = 0.0f;
+        bool vrOldEdges = false; // (tests: this pass draws leaves and fur as the port does, whatever FAST_EDGES says)
         bool vrEyePass = false; // an eye pass is being drawn (the shadow volumes are counted by depth-fail then)
         // SOTC_VR_PROF=1: where the GPU's time goes in a left eye pass, one pass in 12 (GPU timestamps between the
         // renderer's stages; read back at the next measured pass). Buckets: 0 before the scene, 1 between layers,

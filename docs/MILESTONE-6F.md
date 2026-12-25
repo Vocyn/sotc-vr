@@ -346,3 +346,22 @@ right controller's X (PS VR2's Cross) rather than the left.
   (SOTC_VR_TEST_BOWARM=1): 15 to 49 deg at the wrist, the forearm along the line; in the eyes' pictures the arrow
   runs from the string hand to the bow's grip (before: beside the bow). Bow check unchanged (7 strings, every arrow
   along the hands' line). SOTC_VR_TEST_STRING_OLD=1 brings the old hand back. Not played in a headset.
+- **Standing on a colossus's head: no way to duck and grab the fur** (the same player, 2026-12-20: "if you are
+  standing or moving you can't crouch down enough to grab onto the head fur", and the colossus shakes you off).
+  Cause [proven from code and the user's own log]: with CLIMB_HANDS a squeeze is the game's grab (R1) only with the
+  hand reached up (from 0.20 m under the eyes) or out (0.45 m from the head's line), in the air, or while he hangs.
+  The fur at his feet is down, so a hand reached to it was refused as "at rest by the body": the user's session of
+  2026-12-19, game frame 23592 (-0.55 from the eyes, 0.37 out: refused), at a colossus. 25 frames later the other
+  hand reached out, R1 went, and he went from the crouch (9d90) to a hold (9eb0) in one frame: R1 on fur does hold
+  [reported, the user's logs: 3 such crouch-to-hold changes]. New: CLIMB_LOW (0.50 m, menu row "Or reached down
+  this near the floor"; 0 = off): a squeeze with the hand under 0.50 m over the room's floor takes hold too. The
+  height is each controller located against the runtime's floor level (STAGE), not the play space (the lean lock
+  moves that with a ducked head). No floor level, or a height read that was not a standing person's: off. A hand
+  that low is never the hip holster (the hip zone hangs from the head and comes down with it in a squat). The rule
+  is `src/vr/vr_reach.h`, tested by `tools/checks/reach_test.cpp` (10 cases). [proven headless, slot 3, hands at
+  rest by the body squeezing 1 s in 3, SOTC_VR_TEST_HAND_FLOOR=0.3]: 8 squeezes took hold as "reached down", 4
+  crouches, no bow; the same run without it: 5 refused, and the left hand at the hip swapped the bow twice.
+  Not proven: a hold on a colossus's head from it (no test state stands there; SOTC_VR_TEST_PLACE=top@tick+ticks
+  was tried and the game does not take a written place there), how the view feels when the player squats and he
+  crouches too, and a seated player's hanging arm. A (R1) already crouched him there in first person; untried at a
+  head. Test aids: SOTC_VR_TEST_TRACE=<frames> (his place, control mode, the colossus's highest bone).

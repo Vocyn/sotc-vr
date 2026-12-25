@@ -1712,6 +1712,18 @@ namespace sotc_native
         v.a = static_cast<uint8_t>(std::fmin(v.a * pass.opacity, 255.0f));
     }
 
+    // The VR mod's bones left out of the picture: a matrix whose last element (1 in the game's, read by neither posing) is
+    // this. A triangle with a corner that hangs on such a bone is not drawn. Folding a bone's skin into a point leaves the
+    // triangles between that point and the skin that stays: thin bands from his hands to where his body was.
+    constexpr float kBoneLeftOut = -7.0f;
+    bool leavesBonesOut(const float *palette, uint32_t lo, uint32_t hi) // (qwords)
+    {
+        for (uint32_t q = lo & ~3u; q + 4u <= hi; q += 4u)
+            if (palette[q * 4u + 15u] == kBoneLeftOut)
+                return true;
+        return false;
+    }
+
     PosedMesh poseSkinned(const SkinnedPacket &packet, const float *palette, native_renderer::Vertex *out,
                         bool secondTexture = false, const SpecularPass &specular = {})
     {
@@ -1759,6 +1771,17 @@ namespace sotc_native
             if (lit)
                 zeroNormals |= static_cast<uint32_t>(nx == 0.0f && ny == 0.0f && nz == 0.0f);
         }
+        static std::vector<uint8_t> left; // (a corner on a bone left out: see kBoneLeftOut)
+        const bool some = leavesBonesOut(palette, packet.lo, packet.hi);
+        if (some)
+        {
+            left.assign(count, 0u);
+            for (size_t i = 0; i < count; ++i)
+                for (uint32_t b = 0; b < packet.bind[i].bones; ++b)
+                    if (packet.bind[i].weight[b] > 0.0f && palette[packet.bind[i].at[b] + 15u] == kBoneLeftOut)
+                        left[i] = 1u;
+        }
+        const auto isLeft = [&](uint32_t i) { return some && (left[i - 2u] | left[i - 1u] | left[i]) != 0u; };
         // A triangle's (doubled) area: degenerate ones (strip joins) are left
         // out, as triangulate() does (its sqrt of this is not > 0 either).
         const auto cross = [](const Posed &a, const Posed &b, const Posed &c, float n[3])
@@ -1793,7 +1816,7 @@ namespace sotc_native
                 for (uint32_t i = first + 2u; i < end; ++i)
                 {
                     float n[3];
-                    if (!(cross(posed[i - 2u], posed[i - 1u], posed[i], n) > 0.0f))
+                    if (isLeft(i) || !(cross(posed[i - 2u], posed[i - 1u], posed[i], n) > 0.0f))
                         continue;
                     indices[mesh.indices++] = base + i - 2u;
                     indices[mesh.indices++] = base + i - 1u;
@@ -1811,7 +1834,7 @@ namespace sotc_native
             {
                 float n[3];
                 const float squared = cross(posed[i - 2u], posed[i - 1u], posed[i], n);
-                if (!(squared > 0.0f))
+                if (isLeft(i) || !(squared > 0.0f))
                     continue;
                 float face[3];
                 bool haveFace = false;
@@ -3536,11 +3559,26 @@ namespace sotc_native
             captureBossFan(start, end);
         // 0x10f3fb0's strips (the heat haze behind the bird) sample the copy
         // of the screen 0x10f37c8 made in their layer (UV in its 256 x 256 texels).
-        const bool haze = ra >= 0x010F3FB0u && ra < 0x010F4890u;
+        // (what crosses the edge of the game's own picture is cut there and begun again from inside glEnd itself, by 0x108bda0: it is
+        // the haze's when the strip that was being ended is. Known by its own caller only, those pieces stayed: thin bands out of his
+        // wrists, "with VR arms only I can still see thin lines", a player on test zip 7, 2026-12-24)
+        static bool hazeCut = false;
+        const bool cutAgain = ra >= 0x0108BDA0u && ra < 0x0108C188u;
+        const bool haze = cutAgain ? hazeCut : ra >= 0x010F3FB0u && ra < 0x010F4890u;
+        if (!cutAgain)
+            hazeCut = haze;
         const uint32_t requested = g_requested;
         if (haze)
             g_requested = kScreenCopy;
-        if (!off && !offScreen && start && end > start + 0x20u && end - start < 0x100000u && word(0x0118B5B0u) == 0u)
+        // SotC VR mod: those strips run along the bones of whoever wears them (Wander's arms, Agro's legs), 2 cm of the
+        // picture behind shown a little off. On a television they soften an edge; an arm's length from the eye they are
+        // lines out of his hands and a skeleton on Agro (two player reports, 2026-12-24). SOTC_VR_BONE_STRIPS=1 draws them.
+        static const int stripsAsked = [] { const char *e = std::getenv("SOTC_VR_BONE_STRIPS"); return e ? std::atoi(e) : 0; }();
+        const bool strips = stripsAsked == 1 || (stripsAsked == 2 && (g_frame / 8u) % 2u == 0u); // (2, tests: 8 frames with, 8 without)
+        // (tests, SOTC_VR_TEST_SKIP_GL=<from>-<to>, hexadecimal: the strips begun by the game's code between the two are left out)
+        static const auto skipGl = [] { std::pair<uint32_t, uint32_t> r{0u, 0u}; if (const char *e = std::getenv("SOTC_VR_TEST_SKIP_GL")) std::sscanf(e, "%x-%x", &r.first, &r.second); return r; }();
+        const bool left = ra >= skipGl.first && ra < skipGl.second;
+        if (!off && !left && (strips || !haze) && !offScreen && start && end > start + 0x20u && end - start < 0x100000u && word(0x0118B5B0u) == 0u)
         {
             const uint32_t layer = currentLayer(25u);
             static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
@@ -5421,7 +5459,8 @@ namespace sotc_native
                 posed = true;
                 // Both passes need identical projected depth. Pose these
                 // few packets on the CPU for the generated coordinates.
-                if (!g_palNativeCompare && !specularTexture && fast && packet.gpu && native_renderer::gpuSkinning())
+                if (!g_palNativeCompare && !specularTexture && fast && packet.gpu && native_renderer::gpuSkinning() &&
+                    !leavesBonesOut(palette.data(), packet.lo, packet.hi))
                 {
                     // Posed by the GPU: the bind pose kept under the packet's
                     // id, this instance's matrices sent with the draw.

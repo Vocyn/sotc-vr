@@ -3084,6 +3084,25 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 auto mesh = meshes.find(d.mesh);
                 if (mesh == meshes.end() || mesh->second.count == 0)
                     continue;
+                // SotC VR mod (tests, SOTC_VR_TEST_SKIP_KIND=<k>,<k>: the draws of a kind are left out of an eye: the top bits of the
+                // mesh's name, 59 shadows, 60 cloth grids, 61 second passes, 62 the immediate layer, 63 skins posed on the CPU,
+                // 0 named by content, 1 skins posed on the GPU, 2 blended ones, 3 at most 60 vertices, 4 any other name)
+                if (static const char *vrKind = std::getenv("SOTC_VR_TEST_SKIP_KIND"); vrKind && vrEyePass)
+                {
+                    bool skip = false;
+                    const uint64_t name = d.mesh;
+                    for (const char *q = vrKind; *q;)
+                    {
+                        char *end = nullptr;
+                        const unsigned long k = std::strtoul(q, &end, 10);
+                        if (end == q)
+                            break;
+                        skip = skip || (k >= 59ul ? ((name >> k) & 1ull) != 0u && (name >> k) == 1ull : k == 0ul ? (name >> 59) == 0ull : k == 1ul ? mesh->second.skinned : k == 2ul ? d.state.blend != native_renderer::Blend::Opaque : k == 3ul ? mesh->second.count <= 60u : false);
+                        q = *end ? end + 1 : end;
+                    }
+                    if (skip)
+                        continue;
+                }
                 vrProfMark(20 + static_cast<int>(std::min<uint32_t>(d.state.order, 40u)));
                 ++vrProf.drawn;
                 if (vrProf.on && vrProf.passes == 30u && d.state.order == 7u)
@@ -3472,7 +3491,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         uniform4(uAlphaTest, alphaTest, 1);
 #if !defined(__ANDROID__)
                         const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
-                            (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
+                            (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u)
+#if defined(PS2X_VR)
+                            // SotC VR mod (FAST_EDGES): in the eyes every normally blended mesh goes this way. Triangle by
+                            // triangle, leaves and fur took 1 900 to 4 400 small draws an eye with a change of state
+                            // between them, some 5 of a left eye's 7 ms on the graphics card (canyon, 2026-12-21). What
+                            // can differ: the soft rim of a leaf that lies behind another part of the same mesh.
+                            || (vrEyePass && !vrOldEdges && native_vr::settings().fastEdges && d.state.blend == native_renderer::Blend::Normal)
+#endif
+                            ;
                         if (!meshKind && triangles > 1u && depthWritersOverwrite && alphaBatching())
                         {
                             // A closer depth write can only remove earlier colour
@@ -3480,11 +3507,27 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             // normal blend's alpha is saturated for depth writers.
                             // Final depth can therefore reject those earlier
                             // fragments while colour still uses submission order.
+#if defined(PS2X_VR)
+                            // (SOTC_VR_EDGE_LOG=1: which alpha references and layers go this way, once each)
+                            static const bool edgeLog = std::getenv("SOTC_VR_EDGE_LOG") != nullptr;
+                            if (edgeLog && vrEyePass)
+                            {
+                                static std::unordered_map<uint32_t, uint32_t> seen;
+                                if (++seen[(d.state.order << 16) | (static_cast<uint32_t>(d.state.alphaReference) << 1) | (d.state.blend == native_renderer::Blend::Normal ? 1u : 0u)] == 1u)
+                                    std::fprintf(stderr, "[vr-edge] layer %u, alpha reference %u, %s, %u triangles, skinned %d, sorted by the port itself %d\n", d.state.order,
+                                                 static_cast<unsigned>(d.state.alphaReference), d.state.blend == native_renderer::Blend::Normal ? "blended" : "opaque", triangles, m.skinned ? 1 : 0,
+                                                 d.state.blend == native_renderer::Blend::Opaque || d.state.alphaReference >= 128u ? 1 : 0);
+                            }
+#endif
                             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
                             alphaTest[2] = 1.0f;
                             uniform4(uAlphaTest, alphaTest, 1);
                             drawMesh(m, firstVertex);
+#if defined(PS2X_VR)
+                            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, vrEyePass && !writeAlpha ? GL_FALSE : GL_TRUE); // SotC VR mod
+#else
                             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#endif
                             glDepthMask(GL_FALSE);
                             alphaTest[2] = 0.0f;
                             uniform4(uAlphaTest, alphaTest, 1);

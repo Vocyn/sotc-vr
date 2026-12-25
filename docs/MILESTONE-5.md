@@ -99,7 +99,7 @@ The game says who is ridden at player object + 0x9E0 (himself on foot). Its cont
   view is moved over 0.9 s to a seat fixed to the horse: where his head is from the horse on average (slowed over
   half a second), in the horse's own level frame. Getting off, it goes back in half a second. RDRVR does the same
   ("above the horse's own position, not the rider's bouncing head").
-- **Dark while climbing.** The climb swings his head through the horse's body. The picture is dark while the game is
+- **Dark while climbing** (off since 2026-12-23, see REPORTS-2026-12-22.md)**.** The climb swings his head through the horse's body. The picture is dark while the game is
   in the climbing-on or getting-off mode and for a quarter second after, 3 s at most (`SOTC_VR_RIDE_FADE=0`: not
   dark).
 - **The view turns with the horse.** 0.45 s after he begins to climb on, the way your head faces is taken as "the
@@ -244,7 +244,7 @@ Given at the start: `play-vr.cmd --set SOTC_VR_BOW_NOCK=0.30` (several `--set` m
 | `SOTC_VR_RIDE_VIEW` | 1 | 0: on Agro the view stays on his head (it bobs) |
 | `SOTC_VR_RIDE_TURN` | 1 | 0: the view does not turn with the horse |
 | `SOTC_VR_RIDE_UP`, `SOTC_VR_RIDE_BACK` | 0 | The riding view moved up, back (game units) |
-| `SOTC_VR_RIDE_FADE` | 1.0 | How dark the picture goes while he climbs on and off (0: not at all) |
+| `SOTC_VR_RIDE_FADE` | 0 (1.0 until 2026-12-23) | How dark the picture goes while he climbs on and off (0: not at all) |
 | `SOTC_VR_CULL_BACK` | 0 in the build, **0.6 from `play-vr.cmd`** | First person: the game's own camera stands this far behind your head (game units). Above 0 his body is drawn whichever way you look, and the sky's glow is lost |
 | `SOTC_VR_CULL_UP` | 0.2 | ... and this far above (only with `CULL_BACK` above 0) |
 | `SOTC_VR_AIM_GAIN` | 0 | A trial that does not work (see above). Leave at 0 |

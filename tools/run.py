@@ -160,6 +160,46 @@ def need_port():
                  "or put the port's folder (the one holding ShadowOfTheColossusPC.exe) on one line in port-path.txt.")
 
 
+# Runs the notes compare with: their pictures stay.
+KEEP_RUNS = {"stock-a", "stock-b", "vr", "flat-2", "yaw22-game", "yaw22-head", "p-md0", "p-md0-old"}
+
+
+def prune_routes(routes, limit_gb=5.0, young_hours=2.0, dry=False):
+    """Hold the test runs' pictures and blank memory cards under limit_gb, the oldest runs' first (they grew to 260 GB by
+    2026-12-25). Only <run>/dumps/*.ppm, <run>/shots/*.png and <run>/memcards/*.ps2: logs, run.json and all else stay.
+    A run of the last young_hours, one not finished and those in KEEP_RUNS are never touched. SOTC_ROUTES_GB sets the
+    limit, 0 for none. Returns (runs, bytes) cleaned."""
+    if limit_gb <= 0 or not routes.is_dir():
+        return 0, 0
+    runs, total = [], 0
+    for folder in routes.iterdir():
+        meta = folder / "run.json"
+        try:
+            files = [(f, f.stat().st_size) for sub, kind in (("dumps", "*.ppm"), ("shots", "*.png"), ("memcards", "*.ps2"))
+                     for f in (folder / sub).glob(kind)] if meta.is_file() else []
+            if not files:
+                continue
+            size = sum(n for _, n in files)
+            total += size
+            when = meta.stat().st_mtime
+            if folder.name not in KEEP_RUNS and time.time() - when > young_hours * 3600 and "exit_code" in json.loads(meta.read_text(encoding="utf-8")):
+                runs.append((when, size, files))
+        except (OSError, ValueError):
+            continue  # (another run is at work there)
+    cleaned = freed = 0
+    for _, size, files in sorted(runs, key=lambda run: run[0]):
+        if total <= limit_gb * 2**30:
+            break
+        for f, _ in files:
+            try:
+                if not dry:
+                    f.unlink()
+            except OSError:
+                pass
+        total, freed, cleaned = total - size, freed + size, cleaned + 1
+    return cleaned, freed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=("play", "vr", "route"))
@@ -246,6 +286,10 @@ def main():
     meta.update(exit_code=code, seconds=round(time.monotonic() - started, 1))
     (profile / "run.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     print(f"  exit code {code} after {meta['seconds']} s, log: {log_path}", flush=True)
+    if args.mode == "route":
+        cleaned, freed = prune_routes(ROOT / "run/routes", float(os.environ.get("SOTC_ROUTES_GB") or 5))
+        if cleaned:
+            print(f"  old pictures of {cleaned} runs removed ({freed / 2**30:.1f} GB); their logs stay", flush=True)
     return 0 if code == 0 else 1
 
 

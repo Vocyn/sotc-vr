@@ -53,6 +53,9 @@ look at a frame within seconds, and say so at once if it is not the game.
 
 The game, measured on the one ledge a save state hangs from (it has a top above it):
 
+(Corrected 2026-12-22: the sticks in this table were turned by the camera, so "into", "away" and "along" are mislabelled. Raw, forward pulls
+him over, back leaps off and the sides hop along: docs/REPORTS-2026-12-22.md.)
+
 | Triangle (B) with the stick | What the game did |
 | --- | --- |
 | At rest | Pulled him over: on top 55 frames later (runs `over4`, `ld-p0`) |

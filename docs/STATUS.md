@@ -4,7 +4,26 @@ First-person PC VR for the PC recompilation of Shadow of the Colossus
 (GenissonEmilio/ShadowOfTheColossusPC 1.2.38, USA disc SCUS-97472). The full plan is in
 [PLAN.md](PLAN.md); results per milestone are in [docs](docs).
 
-**Now (2026-12-20): build `2da958d6` is installed and UNPLAYED (tested without the headset only; shaken on the fur the view moves with him, and on a locked ledge a sideways pull of the hands moves him along; `361b81ed` played, kept at vr-m6i; `bcbf46b5` played 9 min, kept at `build\out\vr-m6h`, and its fixes: no bow or sword from a holster while holding on; B kept through a colossus shaking you on fur too). It answers the session of `ee83c57f` (played 9.5 min, kept at `build\out\vr-m6g`): the world's scale now matches his eyes to the player's (before, the ground stood about 17 cm above the real floor and the world was a tenth small), with a World size row in the menu; B pressed while a colossus swings you on a ledge is kept and given when you hang still (the game ignores B during the swing); at the Valus ledge tried in tests the game itself leaps up to the fur and never pulls over (the kept B is given only if you still look at the wall); side hops need a look further along the surface. See [docs/MILESTONE-6F.md](docs/MILESTONE-6F.md).**
+**Now (2026-12-22): v0.1.3-alpha is public. Before the build below: `e9ec845d` (the eleventh colossus's burning stick is waved by hand; and answers to seven player reports: the stuck sword, wrists, bow hand, a stab while crouched,
+a view lock on Agro), UNPLAYED, checked without a headset: [docs/REPORTS-2026-12-21.md](docs/REPORTS-2026-12-21.md). It holds the review build's changes too:
+[docs/REVIEW-2026-12-21.md](docs/REVIEW-2026-12-21.md). Fallbacks, all unplayed: `58c9f61b` (without the stick) at `build/out/vr-m6n`, `c5015193` at `build/out/vr-m6m`, `dc429540` at `vr-m6l`, `720a147d` at `vr-m6k`.
+Last played: `361b81ed`, kept at `build/out/vr-m6i` ([docs/MILESTONE-6F.md](docs/MILESTONE-6F.md)).**
+
+**Installed 2026-12-22: `cfe5d61d`**, UNPLAYED, over `e9ec845d` (kept at `build/out/vr-m6o`): the arrow lies on the bow, the string follows the hand, the aiming mark stands in the world, and the raised
+sword's light goes by the blade: [docs/REPORTS-2026-12-22.md](docs/REPORTS-2026-12-22.md).
+
+**Newest, not installed: `fb55630d`** (`build/out/vr-cand22`, test zip 10), UNPLAYED: small stab moves, swimming by the head, a colossus kept in the picture from the ground too: [docs/REPORTS-2026-12-25.md](docs/REPORTS-2026-12-25.md).
+
+**Before it, not installed: `d56f1759`** (`build/out/vr-cand18`, test zip 9), UNPLAYED: a stab whose line misses the fur, or meets bare hide, finds the fur he holds, the bow on Agro waits for the string to be let go, stabs on level fur, the view kept back at Agro's gallop, no bands in the hands-only view: [docs/REPORTS-2026-12-24.md](docs/REPORTS-2026-12-24.md).
+
+**Before it, not installed: `bbdea62c`** (`build/out/vr-cand12`, test zip 7), run by one player: hand and leg lines gone, scenery kept behind the camera, late grabs, pulls kept through a shake, only-hands view: [docs/REPORTS-2026-12-24.md](docs/REPORTS-2026-12-24.md).
+
+**Before it, not installed: `bf4af193`** (`build/out/vr-cand10`, test zip 6), UNPLAYED: no old aiming mark between shots, forward stab, no black picture getting on and off Agro, faster stabs. See REPORTS-2026-12-22.md.
+
+**Installed 2026-12-23: `99b0d8d2`**, UNPLAYED in a headset, over `ce78f4e7` (kept at `build/out/vr-m6q`): the VR menu scrolls with full-size text, and the picture no longer goes black while he climbs. The same source is test zip 3 (`build/release/sotc-vr-test-2026-12-23c.zip`). A player confirmed the ledge jump, bow and hands of the test builds before it in a headset. See `docs/REPORTS-2026-12-22.md`.
+
+**Installed 2026-12-22, after that: `ce78f4e7`**, UNPLAYED, over `cfe5d61d` (kept at `build/out/vr-m6p`, unplayed too): jumps and the stick go by the surface while he holds on, and a
+cheat that lets every part of a colossus be climbed: [docs/REPORTS-2026-12-22.md](docs/REPORTS-2026-12-22.md).
 
 **Status: milestones 4 and 5 (the sword by motion; the bow by hand, Agro) were played once, on 2026-12-18; their
 gates are not passed. A build with the fixes asked for after that session is installed and UNPLAYED** (`5e0dc05b`,
@@ -23,8 +42,8 @@ between first and third person. Earlier write-ups: [docs/MILESTONE-5.md](docs/MI
 [docs/MILESTONE-4.md](docs/MILESTONE-4.md). The gates of milestones 1 to 5 are all open. Earlier builds are kept at
 `build/out/vr-m5`, `vr-m4` and `vr-m1`.
 
-Asked for and not built yet: the sword hitting where its blade lands and sticking in a colossus, and menus in VR
-with a settings menu.
+Asked for and not built yet: the sword hitting where its blade lands and sticking in a colossus, and the game's own
+menus in VR (the settings menu is built).
 
 Milestones 2 and 3 (first person; hands on the controllers, holsters) were played once, on 2026-12-17, for 8.5
 minutes; their gates were not reported passed and the player chose to go on:

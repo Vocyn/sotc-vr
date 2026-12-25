@@ -84,8 +84,11 @@ void menuBuild()
     num("Lean distance before the view follows", "head_leash", &s.headLeash, 0.05f, 0.60f, 0.05f, " m");
     num("Wait before it follows", "head_leash_wait", &s.headLeashWait, 0.0f, 1.5f, 0.05f, " s");
     num("World size (1 = sized to your height; more = the world bigger)", "world_size", &s.worldSize, 0.80f, 1.25f, 0.05f, "x");
+    num("Eye picture size (lower: less sharp, smoother if the PC can't keep up)", "eye_res", &s.eyeRes, 0.5f, 1.0f, 0.05f, "x");
+    flag("Fast leaves, grass and fur (off: drawn as the PS2 did, slower)", "fast_edges", &s.fastEdges);
+    flag("Eye picture size goes down by itself when the PC can't keep up", "auto_res", &s.autoRes);
     flag("Head bob while walking", "head_bob", &s.headBob);
-    pick("His body in the view", "body_show", &s.bodyShow, {{1, "only his arms while holding on"}, {2, "only his arms, always"}, {0, "his whole body"}});
+    pick("His body in the view", "body_show", &s.bodyShow, {{1, "only his arms while holding on"}, {2, "only his arms, always"}, {3, "only his hands, always"}, {0, "his whole body"}});
     num("Steady view while holding on", "climb_steady", &s.climbSteady, 0.0f, 1.0f, 0.05f, " s", "off");
     flag("Climb with the hands (off: any squeeze grabs, the stick climbs)", "climb_hands", &s.climbHands);
     flag("The hands move him where they pull (off: a pull pushes the game's stick)", "climb_physical", &s.climbPhysical);
@@ -93,6 +96,7 @@ void menuBuild()
     flag("A grab brings the hand onto what he took hold of (the view glides)", "climb_snap", &s.climbSnap);
     flag("Ledges too: the view hangs from the hands (never tried yet; off: ledges as before)", "climb_ledges", &s.climbLedges);
     flag("Hanging from a ledge: locked to it, his own hands grip its edge (over the row above)", "ledge_lock", &s.ledgeLock);
+    num("Holding on: keep the view this far out of a colossus's body", "skin_keep", &s.skinKeep, 0.0f, 0.50f, 0.05f, " m", "off");
     flag("Shaken on the fur: the view moves with him (off: stays where the hands hold)", "shake_lock", &s.shakeLock);
     num("Hanging from a ledge: push the hands down this far to climb over", "climb_over", &s.climbOver, 0.15f, 0.60f, 0.05f, " m");
     flag("Holding on: his body is drawn under you (off: where the game has it)", "climb_body", &s.climbBody);
@@ -101,8 +105,14 @@ void menuBuild()
     flag("Jump goes where you look (off: where the stick points)", "jump_gaze", &s.jumpGaze);
     num("B pressed while a colossus shakes or swings you waits for it to end", "ledge_jump_wait", &s.ledgeJumpWait, 0.0f, 10.0f, 0.5f, " s", "off");
     flag("Stab only with the right trigger held (off: any raise of the sword hand)", "stab_trigger", &s.stabTrigger);
+    flag("Stab while crouched on the ground too", "stab_crouch", &s.stabCrouch);
+    num("Wrists: the forearm's share of a hand's turn", "forearm_twist", &s.forearmTwist, 0.0f, 1.0f, 0.1f, "", "off");
+    num("A quick stab hits at least this hard (holding the sword up longer hits harder)", "stab_power", &s.stabPower, 0.0f, 100.0f, 10.0f, "%", "only by holding");
     num("A squeezed hand takes hold from this height (from the eyes)", "climb_reach_up", &s.climbReachUp, -0.60f, 0.20f, 0.05f, " m");
     num("Or from this far out from the head", "climb_reach_out", &s.climbReachOut, 0.20f, 0.80f, 0.05f, " m");
+    num("Or reached down this near the floor (the fur at your feet on a colossus)", "climb_low", &s.climbLow, 0.0f, 0.90f, 0.05f, " m", "off");
+    num("Or held before the chest, this far under the eyes at most (standing)", "climb_front", &s.climbFront, 0.0f, 0.70f, 0.05f, " m", "off");
+    flag("Standing on a colossus: any squeeze takes hold, wherever the hand is", "climb_boss", &s.climbBoss);
     num("Old climbing: pull of the hand for a full move", "climb_pull", &s.climbPull, 0.10f, 0.50f, 0.02f, " m");
     num("Old climbing: seconds a pull keeps him climbing", "climb_ease", &s.climbEase, 0.3f, 5.0f, 0.1f, " s");
     num("Old climbing: how much a pull moves the view at once", "climb_view", &s.climbView, 0.0f, 1.0f, 0.1f, "", "off");
@@ -111,12 +121,17 @@ void menuBuild()
     num("Smooth turn speed", "turn_speed", &s.turnSpeed, 30.0f, 240.0f, 15.0f, " deg/s");
     num("Dark rim while moving", "vignette", &s.vignette, 0.0f, 1.0f, 0.1f, "", "off");
     num("Swing speed for an attack", "swing_speed", &s.swingSpeed, 1.5f, 6.0f, 0.25f, " m/s");
+    flag("The burning stick (eleventh colossus) is swung by waving it", "torch_wave", &s.torchWave);
     num("Sword tilt", "weapon_tilt", &s.weaponTiltDeg, -45.0f, 45.0f, 5.0f, " deg");
     num("Controller angle (PS VR2 and others: until the sword sits straight in his fist)", "grip_pitch", &s.gripPitchDeg, -90.0f, 90.0f, 5.0f, " deg");
     flag("X and Y together: Start (tap) and this menu (hold 1 s)", "xy_menu", &s.xyMenu);
     flag("On Agro: A spurs him (PS VR2: Cross; off: A holds on)", "ride_a_spur", &s.rideASpur);
+    flag("On Agro: right stick up keeps the view on the colossus (up again: along Agro)", "ride_lock", &s.rideLock);
     flag("Saving at a shrine: buttons and stick as in a menu (A yes, stick moves the cursor)", "dialog_pad", &s.dialogPad);
     flag("Bow: right trigger takes the string anywhere", "bow_trigger", &s.bowTrigger);
+    flag("Bow: the arrow lies on the bow and the string follows the hand", "bow_arrow", &s.bowArrow);
+    pick("Bow: the aiming mark", "aim_mark", &s.aimMark, {{1, "where the arrow points"}, {2, "none"}, {0, "the game's own"}});
+    pick("The raised sword's light is aimed by", "sword_light", &s.swordLight, {{1, "the blade"}, {2, "looking"}, {0, "the game's camera"}});
     flag("Left trigger is the action button (save, pray)", "action_trigger", &s.actionTrigger);
     flag("Weapon holsters on the body", "holsters", &s.holsters);
     flag("No bow from the hip while holding on (a grab by the hip is a grab)", "holsters_climb_off", &s.holstersClimbOff);
@@ -126,6 +141,18 @@ void menuBuild()
     act("Switch first person / third person", 2);
     act("Quick save here (the game's whole state, as F5)", 5);
     act("Load the quick save (as F8)", 6);
+    flag("Stab forward too: trigger held, pull the hand back, then thrust", "stab_forward", &s.stabForward);
+    flag("Scenery behind the game's own camera is drawn when I look at it", "cull_depth", &s.cullDepth);
+    num("Jump at a colossus, a hand up: he catches hold and waits this long for the squeeze", "early_catch", &s.earlyCatch, 0.0f, 0.60f, 0.05f, " s", "off");
+    flag("Pulls made while a colossus shakes you are climbed as soon as he can move", "shake_pull", &s.shakePull);
+    flag("A stab that would miss the fur finds the fur he holds", "stab_find", &s.stabFind);
+    flag("Stab while he clings to level fur too", "stab_flat", &s.stabFlat);
+    flag("Small arm moves are enough to stab with the trigger held", "stab_easy", &s.stabEasy);
+    num("On Agro: the view goes forward with him as he leans at a gallop", "ride_lean", &s.rideLean, 0.0f, 1.0f, 0.25f, "", "off");
+    num("Getting on and off Agro: the picture goes dark", "ride_fade", &s.rideFade, 0.0f, 1.0f, 0.5f, "", "off");
+    flag("Holding on, the stick and the jumps go by the surface he holds (off: by the game's camera)", "stick_body", &s.stickBody);
+    flag("Cheat: his grip never tires", "endless_grip", &s.endlessGrip);
+    flag("Cheat: every part of a colossus can be climbed", "grab_any", &s.grabAny);
     act("Put every setting back to its default", 3);
     act("Close", 4);
 }
@@ -408,28 +435,53 @@ void menuRender()
     HFONT fTitle = font(44, FW_SEMIBOLD), fRow = font(29, FW_NORMAL), fBold = font(29, FW_SEMIBOLD), fFoot = font(24, FW_NORMAL);
     HGDIOBJ oldFont = SelectObject(dc, fTitle);
     text("VR settings", 40, 0, W - 40, 92, RGB(240, 240, 235), DT_LEFT);
-    const int n = static_cast<int>(u.items.size()), top = 104, rowH = std::min(44, (H - top - 70) / std::max(1, n));
+    // (a page that scrolls with the picked row, each row as high as its text needs. Until 2026-12-23 every row was put on
+    // one page: 66 rows of 12 pixels for letters of 29, drawn over each other - "all of the text is crammed together".)
+    const int n = static_cast<int>(u.items.size()), top = 104, bottom = H - 70, view = bottom - top, right = W - 56;
+    const auto valueOf = [&](const MenuItem &it, bool sel) { return it.kind == 0 ? std::string(sel ? "press A" : "") : (sel ? "<  " : "") + menuValue(it) + (sel ? "  >" : ""); };
+    std::vector<int> at(static_cast<size_t>(n) + 1u, 0), lines(static_cast<size_t>(n), 0), wide(static_cast<size_t>(n), 0);
+    SelectObject(dc, fBold); // (measured as picked, the widest it gets: a row keeps its height as the pick moves)
     for (int i = 0; i < n; ++i)
     {
         const MenuItem &it = u.items[static_cast<size_t>(i)];
-        const int y0 = top + i * rowH, y1 = y0 + rowH;
-        const bool sel = i == u.row;
+        const std::string v = valueOf(it, true);
+        SIZE size{};
+        GetTextExtentPoint32A(dc, v.c_str(), static_cast<int>(v.size()), &size);
+        RECT r{40, 0, right - static_cast<int>(size.cx) - 28, 10};
+        wide[static_cast<size_t>(i)] = r.right;
+        DrawTextA(dc, it.label, -1, &r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+        lines[static_cast<size_t>(i)] = r.bottom - r.top;
+        at[static_cast<size_t>(i) + 1u] = at[static_cast<size_t>(i)] + (r.bottom - r.top) + 16;
+    }
+    const auto y = [&](int i) { return at[static_cast<size_t>(i)]; };
+    int first = 0; // (the picked row in the middle of the page, but no empty space under the last one)
+    while (first < u.row && (y(u.row) + y(u.row + 1)) / 2 - y(first) > view / 2 && y(n) - y(first) > view)
+        ++first;
+    int last = first;
+    for (; last < n && y(last + 1) - y(first) <= view; ++last)
+    {
+        const MenuItem &it = u.items[static_cast<size_t>(last)];
+        const int y0 = top + y(last) - y(first), y1 = top + y(last + 1) - y(first);
+        const bool sel = last == u.row;
         if (sel)
-            fill(16, y0, W - 16, y1, RGB(66, 96, 150));
+            fill(16, y0, right + 16, y1, RGB(66, 96, 150));
         SelectObject(dc, sel ? fBold : fRow);
-        const COLORREF ink = sel ? RGB(255, 255, 255) : it.kind == 0 ? RGB(200, 215, 240) : RGB(215, 215, 210);
-        text(it.label, 40, y0, W - 300, y1, ink, DT_LEFT);
-        if (it.kind != 0)
-        {
-            const std::string v = (sel ? "<  " : "") + menuValue(it) + (sel ? "  >" : "");
-            text(v.c_str(), W - 420, y0, W - 40, y1, sel ? RGB(255, 255, 255) : RGB(150, 200, 255), DT_RIGHT);
-        }
-        else if (sel)
-            text("press A", W - 420, y0, W - 40, y1, RGB(255, 255, 255), DT_RIGHT);
+        SetTextColor(dc, sel ? RGB(255, 255, 255) : it.kind == 0 ? RGB(200, 215, 240) : RGB(215, 215, 210));
+        RECT r{40, y0 + 8, wide[static_cast<size_t>(last)], y0 + 8 + lines[static_cast<size_t>(last)]};
+        DrawTextA(dc, it.label, -1, &r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        text(valueOf(it, sel).c_str(), 40, y0, right, y1, sel ? RGB(255, 255, 255) : RGB(150, 200, 255), DT_RIGHT);
+    }
+    if (y(n) > view)
+    {
+        fill(W - 26, top, W - 16, bottom, RGB(40, 44, 52));
+        fill(W - 26, top + view * y(first) / y(n), W - 16, last == n ? bottom : top + view * y(last) / y(n), RGB(120, 150, 200));
     }
     SelectObject(dc, fFoot);
+    char count[32];
+    std::snprintf(count, sizeof count, "%d of %d", u.row + 1, n);
+    text(count, 40, 0, W - 40, 92, RGB(170, 175, 180), DT_RIGHT);
     fill(0, H - 58, W, H, RGB(34, 38, 46));
-    text("Left stick: pick and change        A: do / next        B or Menu: close        Kept for next time", 40, H - 58, W - 40, H, RGB(170, 175, 180), DT_LEFT);
+    text("Left stick: pick and change      A: do / next      B or Menu: close      Kept for next time", 40, H - 58, W - 40, H, RGB(170, 175, 180), DT_LEFT);
     GdiFlush();
     const uint8_t *src = static_cast<const uint8_t *>(bits);
     for (int y = 0; y < H; ++y)
