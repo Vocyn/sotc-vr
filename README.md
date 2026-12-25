@@ -128,6 +128,11 @@ The port's folder comes from `port-path.txt` or the `SOTC_PORT` variable. `src/v
 the mod's changed copies of three port source files; their changes are inside `#if defined(PS2X_VR)`. Headless test
 tools and their switches are described in [tools/checks/README.md](tools/checks/README.md).
 
+## Thanks
+
+[legaiaflame](https://github.com/legaiaflame), the mod's main tester: colossus after colossus played on a PS VR2, with
+35 reports, videos and logs. Much of what works today works because of them.
+
 ## Licence and credits
 
 GPL-3.0, the same as the port ([LICENSE](LICENSE)).
