@@ -1,7 +1,7 @@
 # Controls
 
-Every button, gesture and button combination in the VR mod, as of the newest source (2026-12-25). Rows marked "new" are later
-than the v0.1.3-alpha download or not yet tried in a headset. Most of the gestures can be
+Every button, gesture and button combination in the VR mod, as of **v0.1.4-alpha**. Rows marked "new" have not
+been tried in a headset yet. Most of the gestures can be
 switched off in the VR menu (hold Menu for 1 second). The menu row that switches each one is named in the right
 column.
 

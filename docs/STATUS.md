@@ -12,6 +12,8 @@ Last played: `361b81ed`, kept at `build/out/vr-m6i` ([docs/MILESTONE-6F.md](docs
 **Installed 2026-12-22: `cfe5d61d`**, UNPLAYED, over `e9ec845d` (kept at `build/out/vr-m6o`): the arrow lies on the bow, the string follows the hand, the aiming mark stands in the world, and the raised
 sword's light goes by the blade: [docs/REPORTS-2026-12-22.md](docs/REPORTS-2026-12-22.md).
 
+**v0.1.4-alpha (2026-12-25) is public: the build below.**
+
 **Newest, not installed: `fb55630d`** (`build/out/vr-cand22`, test zip 10), UNPLAYED: small stab moves, swimming by the head, a colossus kept in the picture from the ground too: [docs/REPORTS-2026-12-25.md](docs/REPORTS-2026-12-25.md).
 
 **Before it, not installed: `d56f1759`** (`build/out/vr-cand18`, test zip 9), UNPLAYED: a stab whose line misses the fur, or meets bare hide, finds the fur he holds, the bow on Agro waits for the string to be let go, stabs on level fur, the view kept back at Agro's gallop, no bands in the hands-only view: [docs/REPORTS-2026-12-24.md](docs/REPORTS-2026-12-24.md).

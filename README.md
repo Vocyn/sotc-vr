@@ -18,9 +18,8 @@ to install. You need the port 1.2.38 with your own disc imported first (below). 
 [releases page](https://github.com/Vocyn/sotc-vr/releases).
 Every button and combination is on the [controls page](docs/CONTROLS.md).
 
-The download is the last release, v0.1.3-alpha. The source here is newer, and its latest parts have not been played in a headset yet: easier stabs from any
-position, swimming where you look, a bow on Agro that waits for you, a hands-only view, and many fixes from player reports
-([newest notes](docs/REPORTS-2026-12-25.md)). To try it, use the green **Code** button, **Download ZIP**, and install it the same way.
+New in v0.1.4-alpha: easier stabs from any position, swimming where you look, a bow on Agro that waits for you, a hands-only view, and many
+fixes from player reports. Its latest parts have not been played in a headset yet ([newest notes](docs/REPORTS-2026-12-25.md)).
 
 > **Early alpha.** It is made and tested on a Meta Quest 3 through Virtual Desktop, at the first colossus. A player on a PS VR2 has
 > sent reports from as far as the thirteenth. Expect rough edges, and keep the flat game for anything you care about.
@@ -51,7 +50,7 @@ own PC from what the port made from **your own disc**, the same way the port doe
 4. Start your headset's OpenXR runtime, then double-click the **Shadow of the Colossus VR** shortcut (or
    `play-vr.cmd`).
 
-To update, unzip a new version over the old folder: your memory card and settings in `run` are kept. Run
+To update, copy the old folder as a backup, then unzip a new version over it: your memory card and settings in `run` are kept. Run
 `install.cmd` again afterwards.
 
 Your memory card, settings and logs stay in this mod's `run` folder. The installed port is never written to. To play
@@ -72,8 +71,8 @@ and the VR menu row that switches each one off.
 | Bow out: hold the right trigger, pull back, let go | Shoot an arrow along the line of your hands |
 | Hand to your mouth and squeeze a trigger | Call Agro |
 | Squeeze a grip on a wall, ledge or a colossus's fur | Hold on. Pull with your hands to climb |
-| Holding on with the sword out: hold the right trigger with your hand a bit up or out, then jab down or forward | Stab. Up to v0.1.3: raise your hand and bring it down |
-| Swimming: left stick | Swim where you look (newer than v0.1.3) |
+| Holding on with the sword out: hold the right trigger with your hand a bit up or out, then jab down or forward | Stab. Raising your hand and bringing it down works too |
+| Swimming: left stick | Swim where you look (new in v0.1.4, not yet tried in a headset) |
 | On a ledge: pull your hands sideways, or push the left stick | Move along the ledge |
 | B | Jump where you look; get on and off Agro |
 | A | Crouch, or hold on. On Agro: spur him (Y does too) |
